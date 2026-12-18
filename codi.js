@@ -275,7 +275,12 @@ document.addEventListener("click", async function (e) {
     if (lr.error) $("lerr").textContent = authMsg(lr.error.message);
     return;
   }
-  if (a === "logout") { await sb.auth.signOut(); return; }
+  if (a === "logout") {
+  try { await sb.auth.signOut({ scope: "local" }); } catch (e) {}
+  sess = null; booted = false; loaded = false; S.users = []; S.tickets = []; sel = null; form = null; setWarn("");
+  render();
+  return;
+}
   if (a === "lmode") { loginMode = v; render(); return; }
   if (a === "signup") {
     var sn = $("sn").value.trim(), se = $("le").value.trim(), sp = $("lp").value, sp2 = $("lp2").value, er = $("lerr");
