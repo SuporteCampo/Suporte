@@ -1,0 +1,427 @@
+/* ===== CONFIGURAÇÃO DO SUPABASE ===== */
+var SUPA_URL = "https://pbevykhqcruyewfovaui.supabase.co";
+var SUPA_KEY = "sb_publishable_b0NJqQAgStkEfV3nFS0hhg_o2uOCQLy";
+var BUCKET = "prints";
+/* ==================================== */
+
+var sb = supabase.createClient(SUPA_URL, SUPA_KEY);
+var CL = ["Resolvido", "Fechado"], pend = [], closing = null, sess = null, booted = false, loaded = false, busy = false, loginMode = "in", role = "usuario", sent = 0;
+var ST = ["Aberto", "Em andamento", "Aguardando", "Resolvido", "Fechado"], PR = ["Baixa", "Média", "Alta", "Urgente"], CAT = ["Hardware", "Software", "Rede", "Impressora", "E-mail", "Acesso/Senha", "Outro"];
+var S = { users: [], tickets: [], author: "" }, view = "tickets", sel = null, form = null, f = { q: "", st: "" };
+try { S.author = localStorage.getItem("chamados_autor") || ""; } catch (e) {}
+
+var sk = function (s) { return "s-" + s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s.*/, ""); };
+function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+function dt(t) { return new Date(t).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }); }
+function uuid() { return window.crypto && crypto.randomUUID ? crypto.randomUUID() : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function (c) { var r = Math.random() * 16 | 0; return (c === "x" ? r : r & 3 | 8).toString(16); }); }
+function iso(ms) { return new Date(ms).toISOString(); }
+function user(id) { return S.users.find(function (u) { return u.id === id; }); }
+function tk(id) { return S.tickets.find(function (t) { return t.id === id; }); }
+function pad(n) { return "#" + String(n || 0).padStart(4, "0"); }
+function pill(s) { return '<span class="pill" style="color:var(--' + sk(s) + ')">' + s + '</span>'; }
+function opts(a, v) { return a.map(function (x) { return '<option' + (x === v ? " selected" : "") + '>' + esc(x) + '</option>'; }).join(""); }
+function $(i) { return document.getElementById(i); }
+function lv(ms) { var d = new Date(ms); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); }
+function fromLv(s) { var d = new Date(s); return isNaN(d) ? Date.now() : d.getTime(); }
+function dur(a, b) { var m = Math.max(0, Math.round((b - a) / 6e4)), d = Math.floor(m / 1440), h = Math.floor(m % 1440 / 60); m = m % 60; return (d ? d + "d " : "") + (h ? h + "h " : "") + m + "min"; }
+function authMsg(m) {
+  m = String(m || "");
+  if (/not confirmed/i.test(m)) return "E-mail ainda não confirmado. Confirme pelo link enviado ao seu e-mail (veja também o spam) ou peça ao administrador para liberar a conta.";
+  if (/invalid login/i.test(m)) return "E-mail ou senha incorretos.";
+  if (/already registered|already been registered/i.test(m)) return "Este e-mail já está cadastrado. Use Entrar.";
+  if (/rate limit|too many/i.test(m)) return "Muitas tentativas. Aguarde alguns minutos e tente de novo.";
+  if (/password.*(least|short|weak)/i.test(m)) return "Senha muito fraca ou curta (mínimo 6 caracteres).";
+  return m;
+}
+function setWarn(m) { var w = $("warn"); w.textContent = m ? "⚠️ " + m : ""; w.hidden = !m; }
+
+/* ----- prints ----- */
+function pack(file, cb) {
+  var r = new FileReader();
+  r.onload = function () {
+    var im = new Image();
+    im.onload = function () {
+      var s = Math.min(1, 1280 / Math.max(im.width, im.height)), c = document.createElement("canvas");
+      c.width = Math.round(im.width * s); c.height = Math.round(im.height * s);
+      c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
+      cb(c.toDataURL("image/jpeg", .7));
+    };
+    im.src = r.result;
+  };
+  r.readAsDataURL(file);
+}
+function addImg(file) { pack(file, function (d) { pend.push(d); pvRender(); }); }
+function pvHtml() { return pend.map(function (d, i) { return '<span class="pvi"><img class="th" src="' + d + '" alt="print"><button class="g" data-a="rmimg" data-v="' + i + '">✕ remover</button></span>'; }).join(""); }
+function pvRender() { var p = $("pv"); if (p) p.innerHTML = pvHtml(); }
+function attachBox() { return '<div style="margin-top:8px"><label class="g" style="display:inline-block;cursor:pointer;font-size:14px;color:var(--acc);padding:7px 12px;border:1px solid var(--bd);border-radius:6px">📎 Anexar print<input type="file" id="fi" accept="image/*" multiple hidden></label> <small style="color:var(--mut)">ou cole com Ctrl+V</small><div id="pv" class="imgs">' + pvHtml() + '</div></div>'; }
+function imgsHtml(a) { return a && a.length ? '<div class="imgs">' + a.map(function (d) { return '<img class="th" src="' + d + '" alt="print">'; }).join("") + '</div>' : ""; }
+
+/* ----- acesso ao banco ----- */
+function chk(r) { if (r.error) throw r.error; return r.data; }
+async function fetchAll(tb) {
+  var out = [], i = 0;
+  for (;;) {
+    var r = await sb.from(tb).select("*").order("id").range(i, i + 999);
+    var d = chk(r) || [];
+    out = out.concat(d);
+    if (d.length < 1000) return out;
+    i += 1000;
+  }
+}
+
+async function reload() {
+  var pf = await sb.from("perfis").select("papel").eq("id", sess.user.id).maybeSingle();
+  if (pf.error) throw pf.error;
+  role = (pf.data && pf.data.papel) || "usuario";
+  var adm = role === "admin";
+  var us = adm ? await fetchAll("usuarios") : [], cs = await fetchAll("chamados"), ob = adm ? await fetchAll("observacoes") : [], an = adm ? await fetchAll("anexos") : [];
+  var urls = {};
+  if (an.length) {
+    var r = await sb.storage.from(BUCKET).createSignedUrls(an.map(function (a) { return a.caminho; }), 3600);
+    if (r.error) throw r.error;
+    (r.data || []).forEach(function (x) { if (x.signedUrl) urls[x.path] = x.signedUrl; });
+  }
+  var byObs = {};
+  an.forEach(function (a) { if (urls[a.caminho]) (byObs[a.observacao_id] = byObs[a.observacao_id] || []).push(urls[a.caminho]); });
+  var T = {};
+  var tickets = cs.map(function (c) {
+    var t = { id: c.id, num: c.num, title: c.titulo, desc: c.descricao || "", userId: c.usuario_id, cat: c.categoria, prio: c.prioridade, status: c.status, tech: c.tecnico || "", start: Date.parse(c.inicio), end: c.termino ? Date.parse(c.termino) : null, created: Date.parse(c.criado_em), updated: Date.parse(c.atualizado_em), sNome: c.solicitante_nome || "", sPc: c.solicitante_pc || "", sDep: c.solicitante_dep || "", notes: [], _q: [] };
+    T[c.id] = t; return t;
+  });
+  ob.forEach(function (o) { var t = T[o.chamado_id]; if (t) t.notes.push({ id: o.id, t: Date.parse(o.criado_em), text: o.texto, author: o.autor || "", sys: !!o.sistema, imgs: byObs[o.id] || [], files: [] }); });
+  tickets.forEach(function (t) { t.notes.sort(function (a, b) { return a.t - b.t; }); });
+  S.users = us.map(function (u) { return { id: u.id, nome: u.nome, pc: u.pc, login: u.usuario_login || "", senha: u.senha || "", mem: u.memoria || "", cpu: u.processador || "", dep: u.departamento || "" }; }).sort(function (a, b) { return a.nome.localeCompare(b.nome, "pt-BR"); });
+  S.tickets = tickets; loaded = true;
+}
+
+async function persist(t) {
+  var row = { titulo: t.title, descricao: t.desc || null, usuario_id: t.userId, categoria: t.cat, prioridade: t.prio, status: t.status, tecnico: t.tech || null, inicio: iso(t.start || t.created), termino: t.end ? iso(t.end) : null, atualizado_em: iso(t.updated), solicitante_nome: t.sNome || null, solicitante_pc: t.sPc || null, solicitante_dep: t.sDep || null };
+  if (t._new) {
+    row.id = t.id; row.criado_em = iso(t.created); row.aberto_por = sess.user.id;
+    var r = await sb.from("chamados").insert(row).select("num").single();
+    t.num = chk(r).num; t._new = false;
+  } else chk(await sb.from("chamados").update(row).eq("id", t.id));
+  var q = (t._q || []).slice();
+  for (var i = 0; i < q.length; i++) {
+    var n = q[i];
+    var ob1 = { id: n.id, chamado_id: t.id, autor: n.author || null, texto: n.text, sistema: n.sys, criado_em: iso(n.t) };
+    chk(await (role === "admin" ? sb.from("observacoes").upsert(ob1) : sb.from("observacoes").insert(ob1)));
+    var fl = n.files || [];
+    for (var j = 0; j < fl.length; j++) {
+      var blob = await (await fetch(fl[j])).blob(), path = t.id + "/" + n.id + "-" + j + ".jpg";
+      var up = await sb.storage.from(BUCKET).upload(path, blob, { contentType: "image/jpeg", upsert: role === "admin" });
+      if (up.error) throw up.error;
+      chk(await sb.from("anexos").insert({ observacao_id: n.id, caminho: path }));
+    }
+    n.files = [];
+  }
+  t._q = [];
+}
+
+async function act(fn, rb) {
+  if (busy) return;
+  busy = true; $("busy").hidden = false; setWarn("");
+  try { await fn(); }
+  catch (e) {
+    setWarn("Erro: " + ((e && e.message) || e));
+    if (rb) { try { await reload(); } catch (e2) {} }
+    else { busy = false; $("busy").hidden = true; return; }
+  }
+  busy = false; $("busy").hidden = true; render();
+}
+
+function log(t, text, author) {
+  var n = { id: uuid(), t: Date.now(), text: text, author: author || "", sys: !author, imgs: [], files: [] };
+  t.notes.push(n); t.updated = Date.now(); (t._q = t._q || []).push(n); return n;
+}
+
+/* ----- encerramento e horários ----- */
+function closePanel(t) { return '<div class="card warn"><h2>Encerrar chamado ' + pad(t.num) + ' como “' + closing.to + '”</h2><p style="margin-top:0">Não é possível fechar o chamado sem informar a <b>hora de início</b> e a <b>hora de término</b> do atendimento.</p><div class="grid"><div><label>Início *</label><input type="datetime-local" id="cs" value="' + lv(t.start || t.created) + '"></div><div><label>Término *</label><input type="datetime-local" id="ce"></div></div><p id="cerr" style="color:#dc2626;margin:0 0 8px"></p><button class="g" data-a="now">Usar hora atual no término</button> <button class="b" data-a="doclose">Confirmar encerramento</button> <button class="g" data-a="cancelclose">Cancelar</button></div>'; }
+async function doClose() {
+  var t = tk(closing.id), cs = $("cs").value, ce = $("ce").value, er = $("cerr");
+  if (!cs || !ce) { er.textContent = "Informe a hora de início e a hora de término para encerrar o chamado."; return; }
+  var s = fromLv(cs), e = fromLv(ce);
+  if (e <= s) { er.textContent = "O término precisa ser depois do início."; return; }
+  if (e > Date.now() + 6e4) { er.textContent = "O término não pode estar no futuro."; return; }
+  var to = closing.to;
+  await act(async function () {
+    var old = t.status; t.start = s; t.end = e;
+    log(t, "Status alterado de “" + old + "” para “" + to + "”. Início " + dt(s) + ", término " + dt(e) + " (tempo de atendimento: " + dur(s, e) + ").");
+    t.status = to; closing = null; await persist(t);
+  }, true);
+}
+async function timeChange(el) {
+  setWarn("");
+  var t = tk(sel), ms = fromLv(el.value), st = t.start || t.created;
+  if (!el.value) { setWarn("Informe a data e a hora."); render(); return; }
+  if (el.id === "st") {
+    if (t.end && ms >= t.end) { setWarn("O início precisa ser antes do término."); render(); return; }
+    await act(async function () { log(t, "Hora de início ajustada de " + dt(st) + " para " + dt(ms) + "."); t.start = ms; await persist(t); }, true);
+  } else {
+    if (ms <= st) { setWarn("O término precisa ser depois do início."); render(); return; }
+    if (ms > Date.now() + 6e4) { setWarn("O término não pode estar no futuro."); render(); return; }
+    await act(async function () { log(t, "Hora de término ajustada para " + dt(ms) + "."); t.end = ms; await persist(t); }, true);
+  }
+}
+
+
+/* ----- CONFIGURAÇÃO DA CONTA COMPARTILHADA (OPCIONAL) ----- */
+var DEFAULT_EMAIL = "chamados@gmail.com";
+var DEFAULT_PASS = "123456";
+/* ---------------------------------------------------------- */
+
+/* ----- telas ----- */
+function loginView() {
+  var up = loginMode === "up";
+  return '<div class="card" style="max-width:380px;margin:40px auto"><h2>' + (up ? "Criar conta" : "Entrar") + '</h2>'
+  + (up ? '<div style="margin-bottom:10px"><label>Seu nome</label><input id="sn" autocomplete="name"></div>' : '')
+  + '<div style="margin-bottom:10px"><label>E-mail</label><input id="le" type="email" autocomplete="username" value="' + (up ? "" : esc(DEFAULT_EMAIL)) + '"></div>'
+  + '<div style="margin-bottom:10px"><label>Senha' + (up ? ' (mín. 6 caracteres)' : '') + '</label><input id="lp" type="password" autocomplete="' + (up ? "new-password" : "current-password") + '" value="' + (up ? "" : esc(DEFAULT_PASS)) + '"></div>'
+  + (up ? '<div style="margin-bottom:10px"><label>Confirmar senha</label><input id="lp2" type="password" autocomplete="new-password"></div>' : '')
+  + '<p id="lerr" style="color:#dc2626;margin:0 0 8px"></p>'
+  + '<button class="b" data-a="' + (up ? "signup" : "login") + '">' + (up ? "Criar conta" : "Entrar") + '</button> '
+  + '<button class="g" data-a="lmode" data-v="' + (up ? "in" : "up") + '">' + (up ? "Já tenho conta" : "Criar conta") + '</button></div>';
+}
+function render() {
+  $("nav").innerHTML = sess ? (role === "admin" ? [["tickets", "Chamados"], ["users", "Usuários"]] : []).map(function (x) { return '<button data-a="tab" data-v="' + x[0] + '" class="' + (view === x[0] ? "on" : "") + '">' + x[1] + '</button>'; }).join("") + '<button data-a="refresh" title="Atualizar">↻</button><small>' + esc(sess.user && sess.user.email) + '</small><button data-a="logout">Sair</button>' : "";
+  if (!sess) { $("app").innerHTML = loginView(); return; }
+  if (!loaded) { $("app").innerHTML = '<div class="card empty">Carregando…<br><br><button class="g" data-a="refresh">Tentar novamente</button></div>'; return; }
+  if (role !== "admin") { $("app").innerHTML = portalView(); return; }
+  $("app").innerHTML = view === "users" ? usersView() : (sel && tk(sel) ? detail(tk(sel)) : listView());
+  if (view === "tickets" && !(sel && tk(sel))) rows();
+}
+function listView() {
+  var c = {}; ST.forEach(function (s) { c[s] = S.tickets.filter(function (t) { return t.status === s; }).length; });
+  var h = '<div class="card"><div class="bar"><input id="q" placeholder="Buscar por título, usuário, PC ou número…" value="' + esc(f.q) + '"><button class="b" data-a="newt">+ Novo chamado</button></div>';
+  h += '<div class="chips"><span class="chip ' + (f.st ? "" : "on") + '" data-a="fst" data-v="">Todos (' + S.tickets.length + ')</span>' + ST.map(function (s) { return '<span class="chip ' + (f.st === s ? "on" : "") + '" data-a="fst" data-v="' + s + '">' + s + ' (' + c[s] + ')</span>'; }).join("") + '</div>';
+  if (form === "t") h += ticketForm();
+  return h + '<div id="rows"></div></div>';
+}
+function ticketForm() {
+  if (!S.users.length) return '<div class="card empty">Cadastre pelo menos um usuário antes de abrir um chamado. <br><br><button class="b" data-a="tab" data-v="users">Ir para Usuários</button></div>';
+  return '<div class="card"><h2>Novo chamado</h2><div class="grid"><div><label>Usuário solicitante</label><select id="fu">' + S.users.map(function (u) { return '<option value="' + u.id + '">' + esc(u.nome) + " — " + esc(u.pc) + '</option>'; }).join("") + '</select></div><div><label>Categoria</label><select id="fc">' + opts(CAT) + '</select></div><div><label>Prioridade</label><select id="fp">' + opts(PR, "Média") + '</select></div><div><label>Início do atendimento</label><input type="datetime-local" id="fs" value="' + lv(Date.now()) + '"></div></div><div style="margin-bottom:10px"><label>Título</label><input id="ft" style="width:100%;box-sizing:border-box"></div><div style="margin-bottom:10px"><label>Descrição do problema</label><textarea id="fd"></textarea>' + attachBox() + '</div><button class="b" data-a="savet">Abrir chamado</button> <button class="g" data-a="cancel">Cancelar</button></div>';
+}
+function rows() {
+  var q = f.q.toLowerCase();
+  var l = S.tickets.filter(function (t) {
+    var u = user(t.userId) || {};
+    return (!f.st || t.status === f.st) && (!q || (pad(t.num) + t.title + (u.nome || "") + (u.pc || "")).toLowerCase().indexOf(q) > -1);
+  }).sort(function (a, b) { return b.updated - a.updated; });
+  $("rows").innerHTML = l.length ? l.map(function (t) {
+    var u = user(t.userId) || { nome: t.sNome || "(sem vínculo)", pc: t.sPc || "-" };
+    return '<div class="row" data-a="open" data-v="' + t.id + '"><span class="num">' + pad(t.num) + '</span><div class="grow"><div class="t">' + esc(t.title) + '</div><small>' + esc(u.nome) + " · " + esc(u.pc) + " · " + esc(t.cat) + " · " + dt(t.updated) + (t.end ? " · ⏱ " + dur(t.start || t.created, t.end) : "") + '</small></div><span class="pr ' + t.prio + '">' + t.prio + '</span>' + pill(t.status) + '</div>';
+  }).join("") : '<div class="empty">Nenhum chamado encontrado.</div>';
+}
+function detail(t) {
+  var u = user(t.userId) || { nome: t.sNome || "(sem vínculo)", pc: t.sPc || "-", dep: t.sDep || "" };
+  var delBtn = role === "admin"
+    ? ' <button class="g r" data-a="deltk" data-v="' + t.id + '">' + (form && form.deltk === t.id ? "Confirmar exclusão?" : "Excluir chamado") + '</button>'
+    : "";
+  var h = '<button class="g" data-a="back">← Voltar</button>' + delBtn + (closing && closing.id === t.id ? closePanel(t) : "") + '<div class="card" style="margin-top:12px"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span class="num">' + pad(t.num) + '</span><h2 style="margin:0;flex:1">' + esc(t.title) + '</h2>' + pill(t.status) + '</div>';
+  h += '<p style="white-space:pre-wrap">' + esc(t.desc || "Sem descrição.") + '</p><div class="grid">';
+  h += '<div><label>Status</label><select data-a="chg" data-k="status">' + opts(ST, t.status) + '</select></div><div><label>Prioridade</label><select data-a="chg" data-k="prio">' + opts(PR, t.prio) + '</select></div><div><label>Categoria</label><select data-a="chg" data-k="cat">' + opts(CAT, t.cat) + '</select></div>';
+  h += '<div><label>Técnico responsável</label><input id="tec" value="' + esc(t.tech || "") + '" placeholder="Quem está atendendo"></div><div><label>Início do atendimento</label><input type="datetime-local" id="st" value="' + lv(t.start || t.created) + '"></div><div><label>Término</label><input type="datetime-local" id="en" value="' + (t.end ? lv(t.end) : "") + '"' + (CL.indexOf(t.status) < 0 ? " disabled" : "") + '></div><div><label>Tempo de atendimento</label><div style="padding:8px 0;font-weight:600">' + (t.end ? dur(t.start || t.created, t.end) : CL.indexOf(t.status) > -1 ? "término não informado" : "em andamento: " + dur(t.start || t.created, Date.now())) + '</div></div></div>';
+  h += '<p style="color:var(--mut);font-size:13px;margin:0 0 8px">⏱ Para marcar como Resolvido ou Fechado é obrigatório informar a hora de início e a hora de término.</p><small style="color:var(--mut)">👤 ' + esc(u.nome) + " · 💻 " + esc(u.pc) + (u.dep ? " · 🏢 " + esc(u.dep) : "") + (u.mem || u.cpu ? " · 🖥 " + esc([u.mem, u.cpu].filter(Boolean).join(" / ")) : "") + " · aberto em " + dt(t.created) + '</small>' + (!t.userId && S.users.length ? '<div style="margin-top:10px;max-width:360px"><label>Vincular à máquina cadastrada</label><select data-a="link"><option value="">Selecione…</option>' + S.users.map(function (x) { return '<option value="' + x.id + '">' + esc(x.nome) + " — " + esc(x.pc) + '</option>'; }).join("") + '</select></div>' : "") + '</div>';
+  h += '<div class="card"><h2>Observações</h2><div class="tl">' + t.notes.slice().reverse().map(function (n) { return '<div class="nt ' + (n.sys ? "sys" : "") + '"><small>' + esc(n.author || "Sistema") + " · " + dt(n.t) + '</small><p>' + esc(n.text) + '</p>' + imgsHtml(n.imgs) + '</div>'; }).join("") + '</div>';
+  h += '<hr style="border:0;border-top:1px solid var(--bd);margin:14px 0"><div class="bar"><input id="na" style="flex:0 1 220px" placeholder="Seu nome" value="' + esc(S.author || "") + '"></div><textarea id="nt" placeholder="Escreva uma observação sobre o atendimento…"></textarea>' + attachBox() + '<div style="margin-top:8px"><button class="b" data-a="note">Adicionar observação</button></div></div>';
+  return h;
+}
+function fi(l, id, v, ph) { return '<div><label>' + l + '</label><input id="' + id + '" value="' + v + '"' + (ph ? ' placeholder="' + ph + '"' : "") + '></div>'; }
+function usersView() {
+  var e = form && form.u ? user(form.u) : null, g = function (k) { return esc(e && e[k]); };
+  var h = '<div class="card"><h2>' + (e ? "Editar usuário" : "Cadastrar usuário") + '</h2><div class="grid">'
+   + fi("Nome do computador *", "up", g("pc"), "ex.: PC-FINANCEIRO-02")
+   + fi("Nome de usuário de entrada", "ul", g("login"), "ex.: maria.silva")
+   + '<div><label>Senha</label><div style="display:flex;gap:6px"><input id="us" type="password" autocomplete="off" value="' + g("senha") + '" style="flex:1"><button type="button" class="g" data-a="tgl">mostrar</button></div></div>'
+   + fi("Memória", "um", g("mem"), "ex.: 8 GB")
+   + fi("Processador", "uc", g("cpu"), "ex.: Intel Core i5-10400")
+   + fi("Quem usa *", "un", g("nome"), "ex.: Maria")
+   + fi("Departamento", "ud", g("dep"), "ex.: Financeiro")
+   + '</div><button class="b" data-a="saveu">' + (e ? "Salvar" : "Cadastrar") + '</button>' + (e ? ' <button class="g" data-a="cancel">Cancelar</button>' : "") + '</div>';
+  h += '<div class="card"><h2>Usuários (' + S.users.length + ')</h2><div class="wrap">';
+  h += S.users.length ? S.users.map(function (u) {
+    var n = S.tickets.filter(function (t) { return t.userId === u.id; }).length;
+    return '<div class="row" style="cursor:default"><div class="grow"><div class="t">' + esc(u.nome) + (u.dep ? " · " + esc(u.dep) : "") + '</div>'
+     + '<small>💻 ' + esc(u.pc) + (u.login ? " · login: " + esc(u.login) : "")
+     + (u.senha ? ' · 🔑 <span id="pw-' + u.id + '">••••••</span> <button class="g" style="padding:1px 8px;font-size:12px" data-a="pw" data-v="' + u.id + '">mostrar</button>' : "") + '</small>'
+     + '<small>' + [u.mem ? "🧠 " + esc(u.mem) : "", u.cpu ? "⚙️ " + esc(u.cpu) : ""].filter(Boolean).join(" · ") + (u.mem || u.cpu ? " · " : "") + n + ' chamado(s)</small></div><button class="g" data-a="editu" data-v="' + u.id + '">Editar</button>' + (n ? "" : '<button class="g r" data-a="delu" data-v="' + u.id + '">' + (form && form.del === u.id ? "Confirmar?" : "Excluir") + '</button>') + '</div>';
+  }).join("") : '<div class="empty">Nenhum usuário cadastrado.</div>';
+  return h + '</div></div>';
+}
+
+/* ----- tela do usuário comum ----- */
+function portalView() {
+  var mine = S.tickets.slice().sort(function (a, b) { return b.created - a.created; });
+  return (sent ? '<div class="card" style="border-color:var(--s-resolvido)">✅ Chamado <b>' + pad(sent) + '</b> aberto! A equipe de TI vai atender em breve.</div>' : '')
+  + '<div class="card"><h2>Abrir chamado</h2><div class="grid">'
+  + fi("Seu nome *", "gn", "", "Seu nome") + fi("Nome do computador *", "gp", "", "ex.: PC-FINANCEIRO-02") + fi("Departamento", "gd", "")
+  + '<div><label>Categoria</label><select id="gc">' + opts(CAT) + '</select></div><div><label>Prioridade</label><select id="gpr">' + opts(PR, "Média") + '</select></div></div>'
+  + '<div style="margin-bottom:10px"><label>Título *</label><input id="gt" style="width:100%;box-sizing:border-box" placeholder="Resuma o problema"></div>'
+  + '<div style="margin-bottom:10px"><label>Descrição do problema</label><textarea id="gdesc"></textarea>' + attachBox() + '</div><button class="b" data-a="sendt">Abrir chamado</button></div>'
+  + '<div class="card"><h2>Meus chamados (' + mine.length + ')</h2>' + (mine.length ? mine.map(function (t) { return '<div class="row" style="cursor:default"><span class="num">' + pad(t.num) + '</span><div class="grow"><div class="t">' + esc(t.title) + '</div><small>' + dt(t.created) + '</small></div>' + pill(t.status) + '</div>'; }).join("") : '<div class="empty">Você ainda não abriu chamados.</div>') + '</div>';
+}
+
+/* ----- eventos ----- */
+document.addEventListener("click", async function (e) {
+  if (e.target.classList && e.target.classList.contains("th")) { $("ovi").src = e.target.src; $("ov").hidden = false; return; }
+  var el = e.target.closest("[data-a]"); if (!el || el.tagName === "SELECT") return;
+  var a = el.dataset.a, v = el.dataset.v; setWarn(""); if (a !== "sendt") sent = 0;
+  if (["tab", "back", "open", "cancel", "newt"].indexOf(a) > -1) { pend = []; closing = null; }
+
+  if (a === "login") {
+    var em = $("le").value.trim(), pw = $("lp").value;
+    if (!em || !pw) { $("lerr").textContent = "Informe e-mail e senha."; return; }
+    var lr = await sb.auth.signInWithPassword({ email: em, password: pw });
+    if (lr.error) $("lerr").textContent = authMsg(lr.error.message);
+    return;
+  }
+  if (a === "logout") { await sb.auth.signOut(); return; }
+  if (a === "lmode") { loginMode = v; render(); return; }
+  if (a === "signup") {
+    var sn = $("sn").value.trim(), se = $("le").value.trim(), sp = $("lp").value, sp2 = $("lp2").value, er = $("lerr");
+    if (!sn || !se || !sp) { er.textContent = "Preencha nome, e-mail e senha."; return; }
+    if (sp.length < 6) { er.textContent = "A senha precisa ter pelo menos 6 caracteres."; return; }
+    if (sp !== sp2) { er.textContent = "As senhas não conferem."; return; }
+    var sr = await sb.auth.signUp({ email: se, password: sp, options: { data: { nome: sn } } });
+    if (sr.error) { er.textContent = authMsg(sr.error.message); return; }
+    S.author = sn; try { localStorage.setItem("chamados_autor", sn); } catch (e2) {}
+    if (!(sr.data && sr.data.session)) { loginMode = "in"; render(); $("lerr").style.color = "var(--s-resolvido)"; $("lerr").textContent = "Conta criada! Confirme o e-mail que enviamos e depois faça login."; }
+    return;
+  }
+  if (a === "refresh") { await act(reload); return; }
+  if (a === "rmimg") { pend.splice(+v, 1); pvRender(); return; }
+  if (a === "tgl") { var inp = $("us"); inp.type = inp.type === "password" ? "text" : "password"; el.textContent = inp.type === "password" ? "mostrar" : "ocultar"; return; }
+  if (a === "pw") { var spw = $("pw-" + v), uu = user(v); if (spw && uu) { var on = spw.dataset.on === "1"; spw.textContent = on ? "••••••" : (uu.senha || ""); spw.dataset.on = on ? "" : "1"; el.textContent = on ? "mostrar" : "ocultar"; } return; }
+  if (a === "now") { $("ce").value = lv(Date.now()); return; }
+  if (a === "doclose") { await doClose(); return; }
+  if (a === "cancelclose") { closing = null; render(); return; }
+
+  if (a === "sendt") {
+    var gn = $("gn").value.trim(), gp = $("gp").value.trim(), gt = $("gt").value.trim();
+    if (!gn || !gp || !gt) { setWarn("Preencha seu nome, o nome do computador e o título."); (!gn ? $("gn") : !gp ? $("gp") : $("gt")).focus(); return; }
+    var gd = $("gd").value.trim(), gc = $("gc").value, gpr = $("gpr").value, gds = $("gdesc").value.trim(), gim = pend.slice();
+    await act(async function () {
+      var t = { id: uuid(), num: 0, title: gt, desc: gds, userId: null, cat: gc, prio: gpr, status: "Aberto", tech: "", start: Date.now(), end: null, created: Date.now(), updated: Date.now(), sNome: gn, sPc: gp, sDep: gd, notes: [], _q: [], _new: true };
+      var n = log(t, "Chamado aberto por " + gn + " (" + gp + (gd ? ", " + gd : "") + ").");
+      if (gim.length) { n.files = gim; n.imgs = gim; }
+      await persist(t);
+      S.tickets.unshift(t); pend = []; sent = t.num;
+    });
+    return;
+  }
+  if (a === "savet") {
+    var ti = $("ft").value.trim(); if (!ti) { $("ft").focus(); return; }
+    var userId = $("fu").value, desc = $("fd").value.trim(), cat = $("fc").value, prio = $("fp").value, start = fromLv($("fs").value), imgs = pend.slice();
+    await act(async function () {
+      var t = { id: uuid(), num: 0, title: ti, desc: desc, userId: userId, cat: cat, prio: prio, status: "Aberto", tech: "", start: start, end: null, created: Date.now(), updated: Date.now(), notes: [], _q: [], _new: true };
+      var us = user(userId) || {};
+      var n = log(t, "Chamado aberto por " + us.nome + " (" + us.pc + ").");
+      if (imgs.length) { n.files = imgs; n.imgs = imgs; }
+      await persist(t);
+      S.tickets.unshift(t); pend = []; form = null;
+    });
+    return;
+  }
+  if (a === "note") {
+    var tx = $("nt").value.trim(), au = $("na").value.trim();
+    if (!tx || !au) { (tx ? $("na") : $("nt")).focus(); return; }
+    var imgs2 = pend.slice(), t3 = tk(sel);
+    await act(async function () {
+      S.author = au; try { localStorage.setItem("chamados_autor", au); } catch (e) {}
+      var n = log(t3, tx, au);
+      if (imgs2.length) { n.files = imgs2; n.imgs = imgs2; }
+      pend = []; await persist(t3);
+    }, true);
+    return;
+  }
+  if (a === "saveu") {
+    var nm = $("un").value.trim(), pc = $("up").value.trim();
+    if (!nm || !pc) { (pc ? $("un") : $("up")).focus(); return; }
+    var d = { nome: nm, pc: pc, login: $("ul").value.trim(), senha: $("us").value, mem: $("um").value.trim(), cpu: $("uc").value.trim(), dep: $("ud").value.trim() };
+    var editing = form && form.u ? user(form.u) : null, id = editing ? editing.id : uuid();
+    await act(async function () {
+      chk(await sb.from("usuarios").upsert({ id: id, nome: d.nome, pc: d.pc, usuario_login: d.login || null, senha: d.senha || null, memoria: d.mem || null, processador: d.cpu || null, departamento: d.dep || null }));
+      if (editing) Object.assign(editing, d);
+      else S.users.push(Object.assign({ id: id }, d));
+      S.users.sort(function (x, y) { return x.nome.localeCompare(y.nome, "pt-BR"); });
+      form = null;
+    });
+    return;
+  }
+  if (a === "delu") {
+    if (form && form.del === v) {
+      await act(async function () {
+        chk(await sb.from("usuarios").delete().eq("id", v));
+        S.users = S.users.filter(function (u) { return u.id !== v; }); form = null;
+      });
+      return;
+    }
+    form = { del: v };
+  }
+  if (a === "deltk") {
+    if (role !== "admin") { setWarn("Apenas administradores podem excluir chamados."); return; }
+    if (form && form.deltk === v) {
+      await act(async function () {
+        chk(await sb.from("chamados").delete().eq("id", v));
+        S.tickets = S.tickets.filter(function (item) { return item.id !== v; });
+        if (sel === v) sel = null;
+        form = null;
+      });
+      return;
+    }
+    form = { deltk: v };
+  }
+  
+  else if (a === "tab") { view = v; sel = null; form = null; }
+  else if (a === "newt") { form = "t"; }
+  else if (a === "cancel") { form = null; }
+  else if (a === "fst") { f.st = v; }
+  else if (a === "open") { sel = v; }
+  else if (a === "back") { sel = null; }
+  else if (a === "editu") { form = { u: v }; }
+  render();
+});
+
+document.addEventListener("change", async function (e) {
+  var el = e.target;
+  if (el.dataset.a === "chg") {
+    var t = tk(sel), k = el.dataset.k, val = el.value;
+    if (k === "status" && CL.indexOf(val) > -1 && CL.indexOf(t.status) < 0) { closing = { id: t.id, to: val }; render(); return; }
+    if (t[k] === val) return;
+    await act(async function () {
+      var oldVal = t[k];
+      t[k] = val;
+      if (k === "status" && CL.indexOf(val) < 0 && t.end) { t.end = null; log(t, "Chamado reaberto: hora de término removida."); }
+      var lbl = { status: "Status", prio: "Prioridade", cat: "Categoria" }[k];
+      log(t, lbl + " alterado de “" + oldVal + "” para “" + val + "”.");
+      await persist(t);
+    }, true);
+  }
+  else if (el.dataset.a === "link") {
+    var tl = tk(sel), mu = user(el.value); if (!tl || !mu) return;
+    await act(async function () { log(tl, "Vinculado à máquina cadastrada: " + mu.nome + " (" + mu.pc + ")."); tl.userId = mu.id; await persist(tl); }, true);
+  }
+  else if (el.id === "fi") { Array.prototype.forEach.call(el.files, addImg); el.value = ""; }
+  else if (el.id === "st" || el.id === "en") { await timeChange(el); }
+  else if (el.id === "tec") {
+    var t2 = tk(sel), nv = el.value.trim();
+    if ((t2.tech || "") !== nv) await act(async function () { log(t2, "Técnico responsável: " + (nv || "nenhum") + "."); t2.tech = nv; await persist(t2); }, true);
+  }
+});
+
+document.addEventListener("input", function (e) { if (e.target.id === "q") { f.q = e.target.value; rows(); } });
+document.addEventListener("keydown", function (e) { if (e.key === "Enter" && (e.target.id === "le" || e.target.id === "lp" || e.target.id === "lp2" || e.target.id === "sn")) { var b = document.querySelector('[data-a="login"],[data-a="signup"]'); if (b) b.click(); } });
+document.addEventListener("paste", function (e) { if (!$("pv")) return; var it = (e.clipboardData || {}).items || []; for (var i = 0; i < it.length; i++) { if (it[i].type.indexOf("image") === 0) { addImg(it[i].getAsFile()); e.preventDefault(); } } });
+
+/* ----- inicialização e login ----- */
+function boot() { booted = true; var m = sess && sess.user && sess.user.user_metadata; if (!S.author && m && m.nome) S.author = m.nome; act(reload); }
+sb.auth.onAuthStateChange(function (ev, s) {
+  if (ev === "SIGNED_OUT") { sess = null; booted = false; loaded = false; S.users = []; S.tickets = []; sel = null; form = null; setWarn(""); render(); }
+  else if (ev === "SIGNED_IN" && s && !booted) { sess = s; setTimeout(boot, 0); }
+  else if (s) { sess = s; }
+});
+sb.auth.getSession().then(function (r) {
+  sess = r.data && r.data.session;
+  if (sess && !booted) boot(); else render();
+});
+render();

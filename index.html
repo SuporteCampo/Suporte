@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <title>Central de Chamados</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <link rel="stylesheet" href="style.css">
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+</head>
+<body>
+  <header>
+    <b>🎫 Central de Chamados</b>
+    <nav id="nav"></nav>
+    <span id="busy" hidden>Salvando…</span>
+  </header>
+
+  <div id="warn" class="card warn" hidden></div>
+  <main id="app"></main>
+  <div id="ov" hidden onclick="this.hidden=true"><img id="ovi" alt=""></div>
+
+  <script src="codi.js"></script>
+</body>
+</html>
