@@ -66,7 +66,19 @@ nav button {
   font: inherit;
 }
 nav button.on { background: rgba(255, 255, 255, .15); color: #fff; }
-nav small { color: #cfe3e6; margin: 0 8px; }
+#nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1; /* faz o menu ocupar todo o espaço restante da barra */
+}
+
+/* empurra o e-mail (e o botão Sair logo depois dele) para o canto direito */
+#nav small {
+  margin-left: auto;
+  opacity: 0.85;
+  white-space: nowrap;
+}
 
 #busy { color: #facc15; font-size: 13px; }
 main { max-width: 980px; margin: 0 auto; padding: 16px; }
