@@ -254,7 +254,7 @@ function portalView() {
   var mine = S.tickets.slice().sort(function (a, b) { return b.created - a.created; });
   return (sent ? '<div class="card" style="border-color:var(--s-resolvido)">✅ Chamado <b>' + pad(sent) + '</b> aberto! A equipe de TI vai atender em breve.</div>' : '')
   + '<div class="card"><h2>Abrir chamado</h2><div class="grid">'
-  + fi("Seu nome *", "gn", "", "Seu nome") + fi("Nome do computador *", "gp", "", "ex.: PC-FINANCEIRO-02") + fi("Departamento", "gd", "")
+  + fi("Seu nome *", "gn", "", "Seu nome") + fi("Nome do computador", "gp", "", "ex.: PC-FINANCEIRO-02 (opcional)") + fi("Departamento", "gd", "")
   + '<div><label>Categoria</label><select id="gc">' + opts(CAT) + '</select></div><div><label>Prioridade</label><select id="gpr">' + opts(PR, "Média") + '</select></div></div>'
   + '<div style="margin-bottom:10px"><label>Título *</label><input id="gt" style="width:100%;box-sizing:border-box" placeholder="Resuma o problema"></div>'
   + '<div style="margin-bottom:10px"><label>Descrição do problema</label><textarea id="gdesc"></textarea>' + attachBox() + '</div><button class="b" data-a="sendt">Abrir chamado</button></div>'
@@ -298,11 +298,12 @@ document.addEventListener("click", async function (e) {
 
   if (a === "sendt") {
     var gn = $("gn").value.trim(), gp = $("gp").value.trim(), gt = $("gt").value.trim();
-    if (!gn || !gp || !gt) { setWarn("Preencha seu nome, o nome do computador e o título."); (!gn ? $("gn") : !gp ? $("gp") : $("gt")).focus(); return; }
+    if (!gn || !gt) { setWarn("Preencha seu nome e o título."); (!gn ? $("gn") : $("gt")).focus(); return; }
     var gd = $("gd").value.trim(), gc = $("gc").value, gpr = $("gpr").value, gds = $("gdesc").value.trim(), gim = pend.slice();
     await act(async function () {
+      var infoExtra = [gp, gd].filter(Boolean).join(", ");
       var t = { id: uuid(), num: 0, title: gt, desc: gds, userId: null, cat: gc, prio: gpr, status: "Aberto", tech: "", start: Date.now(), end: null, created: Date.now(), updated: Date.now(), sNome: gn, sPc: gp, sDep: gd, notes: [], _q: [], _new: true };
-      var n = log(t, "Chamado aberto por " + gn + " (" + gp + (gd ? ", " + gd : "") + ").");
+      var n = log(t, "Chamado aberto por " + gn + (infoExtra ? " (" + infoExtra + ")" : "") + ".");
       if (gim.length) { n.files = gim; n.imgs = gim; }
       await persist(t);
       S.tickets.unshift(t); pend = []; sent = t.num;
@@ -371,7 +372,7 @@ document.addEventListener("click", async function (e) {
     }
     form = { deltk: v };
   }
-  
+
   else if (a === "tab") { view = v; sel = null; form = null; }
   else if (a === "newt") { form = "t"; }
   else if (a === "cancel") { form = null; }
