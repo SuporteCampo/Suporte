@@ -213,3 +213,32 @@ label + input, label + select { width: 100%; box-sizing: border-box; }
 }
 #ov[hidden] { display: none; }
 #ov img { max-width: 95%; max-height: 95%; height: auto; }
+.row .grow {
+  min-width: 0;
+}
+.row-obs {
+  margin: 4px 0 6px;
+  font-size: 13px;
+  color: #475569;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.row-obs .obs-first {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.row-obs .obs-rest {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.tl .nt,
+.tl .nt p {
+  min-width: 0;
+  max-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}

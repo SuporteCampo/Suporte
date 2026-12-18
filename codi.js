@@ -290,7 +290,23 @@ function rows() {
     }).sort(function (a, b) { return b.updated - a.updated; });
     $("rows").innerHTML = l.length ? l.map(function (t) {
         var u = user(t.userId) || { nome: t.sNome || "(sem vínculo)", pc: t.sPc || "-" };
-        return '<div class="row" data-a="open" data-v="' + t.id + '"><span class="num">' + pad(t.num) + '</span><div class="grow"><div class="t">' + esc(t.title) + '</div><small>' + esc(u.nome) + " · " + esc(u.pc) + " · " + esc(t.cat) + " · " + dt(t.updated) + (t.end ? " · ⏱ " + dur(t.start || t.created, t.end) : "") + '</small></div><span class="pr ' + t.prio + '">' + t.prio + '</span>' + pill(t.status) + '</div>';
+        var obsList = (t.notes || []).filter(function (n) { return !n.sys && n.text; });
+        var obsHtml = obsList.length
+        ? '<div class="row-obs"><div class="obs-first">'
+            + (obsList[0].author ? "<b>" + esc(obsList[0].author) + ":</b> " : "")
+            + esc(obsList[0].text)
+            + '</div></div>'
+        : "";
+        return '<div class="row" data-a="open" data-v="' + t.id + '">'
+            + '<span class="num">' + pad(t.num) + '</span>'
+            + '<div class="grow">'
+            + '<div class="t">' + esc(t.title) + '</div>'
+            + obsHtml
+            + '<small>' + esc(u.nome) + " · " + esc(u.pc) + " · " + esc(t.cat) + " · " + dt(t.updated) + (t.end ? " · ⏱ " + dur(t.start || t.created, t.end) : "") + '</small>'
+            + '</div>'
+            + '<span class="pr ' + t.prio + '">' + t.prio + '</span>'
+            + pill(t.status)
+            + '</div>';
     }).join("") : '<div class="empty">Nenhum chamado encontrado.</div>';
 }
 function detail(t) {
