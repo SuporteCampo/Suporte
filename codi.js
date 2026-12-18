@@ -4,12 +4,14 @@ var SUPA_KEY = "sb_publishable_b0NJqQAgStkEfV3nFS0hhg_o2uOCQLy";
 var BUCKET = "prints";
 var DEFAULT_EMAIL = "chamados@gmail.com";
 var DEFAULT_PASS = "123456";
+var recoveryMode = false;
 /* ==================================== */
 
 var sb = supabase.createClient(SUPA_URL, SUPA_KEY);
 var CL = ["Resolvido", "Fechado"], pend = [], closing = null, sess = null, booted = false, loaded = false, busy = false, loginMode = "in", role = "usuario", sent = 0;
 var ST = ["Aberto", "Em andamento", "Aguardando", "Resolvido", "Fechado"], PR = ["Baixa", "Média", "Alta", "Urgente"], CAT = ["Hardware", "Software", "Rede", "Impressora", "E-mail", "Acesso/Senha", "Outro"];
 var S = { users: [], tickets: [], emails: [], author: "" }, view = "tickets", sel = null, form = null, f = { q: "", st: "" };
+var existingSignupEmail = "", askUpdatePass = false, showUpdatePassForm = false;
 try { S.author = localStorage.getItem("chamados_autor") || ""; } catch (e) { }
 
 var sk = function (s) { return "s-" + s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s.*/, ""); };
@@ -31,9 +33,10 @@ function authMsg(m) {
     m = String(m || "");
     if (/not confirmed/i.test(m)) return "E-mail ainda não confirmado. Confirme pelo link enviado ao seu e-mail (veja também o spam) ou peça ao administrador para liberar a conta.";
     if (/invalid login/i.test(m)) return "E-mail ou senha incorretos.";
-    if (/already registered|already been registered/i.test(m)) return "Este e-mail já está cadastrado. Use Entrar.";
+    if (/already registered|already been registered|user already exists/i.test(m)) return "Este e-mail já está cadastrado.";
     if (/rate limit|too many/i.test(m)) return "Muitas tentativas. Aguarde alguns minutos e tente de novo.";
     if (/password.*(least|short|weak)/i.test(m)) return "Senha muito fraca ou curta (mínimo 6 caracteres).";
+    if (/different from the old password/i.test(m)) return "A nova senha precisa ser diferente da senha antiga.";
     return m;
 }
 function setWarn(m) { var w = $("warn"); w.textContent = m ? "⚠️ " + m : ""; w.hidden = !m; }
@@ -115,8 +118,8 @@ async function reload() {
         return {
             id: u.id,
             nome: u.nome,
-            pc: u.pc, login:
-                u.usuario_login || "",
+            pc: u.pc,
+            login: u.usuario_login || "",
             senha: u.senha || "",
             mem: u.memoria || "",
             cpu: u.processador || "",
@@ -124,10 +127,13 @@ async function reload() {
             remoto: u.acesso_remoto || ""
         };
     }).sort(function (a, b) { return a.nome.localeCompare(b.nome, "pt-BR"); });
-    S.emails = emList.map(function (item) {
+    S.emails = emList.filter(function (item) {
+        return item.ativo !== false;
+    }).map(function (item) {
         return { id: item.id, email: normEmail(item.email), papel: item.papel === "admin" ? "admin" : "usuario", ativo: item.ativo !== false };
     }).sort(function (a, b) { return a.email.localeCompare(b.email, "pt-BR"); });
-    S.tickets = tickets; loaded = true;
+    S.tickets = tickets;
+    loaded = true;
 }
 
 async function persist(t) {
@@ -146,7 +152,7 @@ async function persist(t) {
         for (var j = 0; j < fl.length; j++) {
             var blob = await (await fetch(fl[j])).blob(), path = t.id + "/" + n.id + "-" + j + ".jpg";
             var up = await sb.storage.from(BUCKET).upload(path, blob, { contentType: "image/jpeg", upsert: role === "admin" });
-            if (up.error) throw up.error;
+            if (up.error) throw new Error(authMsg(up.error.message));
             chk(await sb.from("anexos").insert({ observacao_id: n.id, caminho: path }));
         }
         n.files = [];
@@ -201,16 +207,51 @@ async function timeChange(el) {
 }
 
 /* ----- telas ----- */
+function updatePassBox(targetEmail) {
+    var em = esc(targetEmail || (sess && sess.user && sess.user.email) || "");
+    return '<div class="card" style="max-width:460px;margin:16px auto"><h2>Atualizar senha</h2>'
+        + (em ? '<p style="margin:0 0 10px;color:var(--mut);font-size:13px">E-mail: <b>' + em + '</b></p>' : '')
+        + '<div class="grid">'
+        + '<div><label>Senha antiga *</label><input id="pw_old" type="password" autocomplete="current-password"></div>'
+        + '<div><label>Nova senha (mín. 6) *</label><input id="pw_new" type="password" autocomplete="new-password"></div>'
+        + '<div><label>Repetir nova senha *</label><input id="pw_new2" type="password" autocomplete="new-password"></div>'
+        + '</div>'
+        + '<p id="pw_msg" style="margin:0 0 8px;font-size:13px"></p>'
+        + '<button class="b" data-a="chgpw" data-em="' + em + '">Atualizar senha</button> '
+        + '<button class="g" data-a="recpw" data-em="' + em + '">Não sei a senha antiga (recuperar por e-mail)</button>'
+        + '</div>';
+}
+
 function loginView() {
     var up = loginMode === "up";
-    return '<div class="card" style="max-width:380px;margin:40px auto"><h2>' + (up ? "Criar conta" : "Entrar") + '</h2>'
+    var html = '<div class="card" style="max-width:380px;margin:40px auto"><h2>' + (up ? "Criar conta" : "Entrar") + '</h2>'
         + (up ? '<div style="margin-bottom:10px"><label>Seu nome</label><input id="sn" autocomplete="name"></div>' : '')
-        + '<div style="margin-bottom:10px"><label>E-mail</label><input id="le" type="email" autocomplete="username" value="' + (up ? "" : esc(DEFAULT_EMAIL)) + '"></div>'
+        + '<div style="margin-bottom:10px"><label>E-mail</label><input id="le" type="email" autocomplete="username" value="' + (up ? esc(existingSignupEmail) : esc(DEFAULT_EMAIL)) + '"></div>'
         + '<div style="margin-bottom:10px"><label>Senha' + (up ? ' (mín. 6 caracteres)' : '') + '</label><input id="lp" type="password" autocomplete="' + (up ? "new-password" : "current-password") + '" value="' + (up ? "" : esc(DEFAULT_PASS)) + '"></div>'
         + (up ? '<div style="margin-bottom:10px"><label>Confirmar senha</label><input id="lp2" type="password" autocomplete="new-password"></div>' : '')
         + '<p id="lerr" style="color:#dc2626;margin:0 0 8px"></p>'
+        + (up && askUpdatePass && !showUpdatePassForm
+            ? '<div class="card warn" style="margin:10px 0"><p style="margin:0 0 8px">O e-mail <b>' + esc(existingSignupEmail) + '</b> já existe. Deseja atualizar a senha?</p>'
+            + '<button class="b" data-a="open_upd_pw">Sim, atualizar senha</button> '
+            + '<button class="g" data-a="cancel_upd_pw">Não</button></div>'
+            : '')
         + '<button class="b" data-a="' + (up ? "signup" : "login") + '">' + (up ? "Criar conta" : "Entrar") + '</button> '
         + '<button class="g" data-a="lmode" data-v="' + (up ? "in" : "up") + '">' + (up ? "Já tenho conta" : "Criar conta") + '</button></div>';
+
+    if (up && showUpdatePassForm) {
+        html += updatePassBox(existingSignupEmail);
+    }
+    return html;
+}
+function recoveryView() {
+    return '<div class="card" style="max-width:420px;margin:40px auto">'
+        + '<h2>Criar nova senha</h2>'
+        + '<p style="margin:0 0 12px;color:var(--mut);font-size:13px">Link confirmado. Digite sua nova senha abaixo.</p>'
+        + '<div style="margin-bottom:10px"><label>Nova senha (mín. 6) *</label><input id="rec_new" type="password" autocomplete="new-password"></div>'
+        + '<div style="margin-bottom:10px"><label>Repetir nova senha *</label><input id="rec_new2" type="password" autocomplete="new-password"></div>'
+        + '<p id="rec_msg" style="margin:0 0 8px;font-size:13px;color:#dc2626"></p>'
+        + '<button class="b" data-a="saverec">Salvar nova senha</button>'
+        + '</div>';
 }
 function render() {
     $("nav").innerHTML = sess
@@ -218,6 +259,10 @@ function render() {
             return '<button data-a="tab" data-v="' + x[0] + '" class="' + (view === x[0] ? "on" : "") + '">' + x[1] + '</button>';
         }).join("") + '<button data-a="refresh" title="Atualizar">↻</button><small>' + esc(sess.user && sess.user.email) + '</small><button data-a="logout">Sair</button>'
         : "";
+    if (recoveryMode) {
+        $("app").innerHTML = recoveryView();
+        return;
+    }
     if (!sess) { $("app").innerHTML = loginView(); return; }
     if (!loaded) { $("app").innerHTML = '<div class="card empty">Carregando…<br><br><button class="g" data-a="refresh">Tentar novamente</button></div>'; return; }
     if (role !== "admin") { $("app").innerHTML = portalView(); return; }
@@ -301,7 +346,7 @@ function emailsView() {
         + '<div><label>Permissão</label><select id="em_role"><option value="usuario">Usuário padrão</option><option value="admin">Administrador (ADM)</option></select></div>'
         + '</div><button class="b" data-a="addemail">Cadastrar e-mail</button></div>';
 
-    h += '<div class="card"><h2>E-mails cadastrados (' + S.emails.length + ')</h2><div class="wrap">';
+    h += '<div class="card"><h2>E-mails cadastrados (' + S.emails.length + ')</h2>';
     h += S.emails.length ? S.emails.map(function (item) {
         var nextRole = item.papel === "admin" ? "usuario" : "admin";
         return '<div class="row" style="cursor:default">'
@@ -312,7 +357,7 @@ function emailsView() {
             + '<button class="g r" data-a="delemail" data-v="' + item.id + '">' + (form && form.delem === item.id ? "Confirmar?" : "Excluir") + '</button>'
             + '</div>';
     }).join("") : '<div class="empty">Nenhum e-mail cadastrado.</div>';
-    return h + '</div></div>';
+    return h + '</div>';
 }
 
 /* ----- tela do usuário comum ----- */
@@ -347,20 +392,103 @@ document.addEventListener("click", async function (e) {
         render();
         return;
     }
-    if (a === "lmode") { loginMode = v; render(); return; }
+    if (a === "lmode") {
+        loginMode = v;
+        askUpdatePass = false;
+        showUpdatePassForm = false;
+        existingSignupEmail = "";
+        render();
+        return;
+    }
+    if (a === "open_upd_pw") {
+        showUpdatePassForm = true;
+        render();
+        return;
+    }
+    if (a === "cancel_upd_pw") {
+        askUpdatePass = false;
+        showUpdatePassForm = false;
+        render();
+        return;
+    }
     if (a === "signup") {
         var sn = $("sn").value.trim(), se = normEmail($("le").value), sp = $("lp").value, sp2 = $("lp2").value, er = $("lerr");
+        askUpdatePass = false;
+        showUpdatePassForm = false;
+        existingSignupEmail = "";
         if (!sn || !se || !sp) { er.textContent = "Preencha nome, e-mail e senha."; return; }
         if (sp.length < 6) { er.textContent = "A senha precisa ter pelo menos 6 caracteres."; return; }
         if (sp !== sp2) { er.textContent = "As senhas não conferem."; return; }
-        if (role === "admin" && S.emails.some(function (x) { return normEmail(x.email) === se; })) {
-            er.textContent = "Este e-mail já está cadastrado.";
+        var sr = await sb.auth.signUp({ email: se, password: sp, options: { data: { nome: sn } } });
+        await sb.from("emails_cadastrados").upsert(
+            { email: se, papel: "usuario", ativo: true },
+            { onConflict: "email" }
+        );
+        if (sr.error) {
+            if (/already registered|already been registered|user already exists/i.test(sr.error.message || "")) {
+                existingSignupEmail = se;
+                askUpdatePass = true;
+                render();
+                return;
+            }
+            er.textContent = authMsg(sr.error.message);
             return;
         }
-        var sr = await sb.auth.signUp({ email: se, password: sp, options: { data: { nome: sn } } });
-        if (sr.error) { er.textContent = authMsg(sr.error.message); return; }
         S.author = sn; try { localStorage.setItem("chamados_autor", sn); } catch (e2) { }
         if (!(sr.data && sr.data.session)) { loginMode = "in"; render(); $("lerr").style.color = "var(--s-resolvido)"; $("lerr").textContent = "Conta criada! Confirme o e-mail que enviamos e depois faça login."; }
+        return;
+    }
+    if (a === "chgpw") {
+        var oldPw = $("pw_old").value, newPw = $("pw_new").value, newPw2 = $("pw_new2").value, msg = $("pw_msg");
+        msg.style.color = "#dc2626";
+        if (!oldPw || !newPw || !newPw2) { msg.textContent = "Informe a senha antiga e repita a nova senha duas vezes."; return; }
+        if (newPw.length < 6) { msg.textContent = "A nova senha precisa ter pelo menos 6 caracteres."; return; }
+        if (newPw !== newPw2) { msg.textContent = "A nova senha e a confirmação não conferem."; return; }
+        if (oldPw === newPw) { msg.textContent = "A nova senha deve ser diferente da senha antiga."; return; }
+        var targetEmail = normEmail(el.dataset.em || (sess && sess.user && sess.user.email) || ($("le") && $("le").value) || existingSignupEmail);
+        if (!targetEmail) { msg.textContent = "Informe o e-mail da conta."; return; }
+
+        await act(async function () {
+            if (!sess || normEmail(sess.user && sess.user.email) !== targetEmail) {
+                var reauth = await sb.auth.signInWithPassword({ email: targetEmail, password: oldPw });
+                if (reauth.error) throw new Error(authMsg(reauth.error.message) || "Senha antiga incorreta.");
+            } else {
+                var checkOld = await sb.auth.signInWithPassword({ email: targetEmail, password: oldPw });
+                if (checkOld.error) throw new Error("Senha antiga incorreta.");
+            }
+            var up = await sb.auth.updateUser({ password: newPw });
+            var emConta = normEmail((sess && sess.user && sess.user.email) || existingSignupEmail);
+            if (emConta) {
+                var rAtv = await sb.from("emails_cadastrados").update({ ativo: true }).eq("email", emConta);
+                if (rAtv.error) throw new Error(rAtv.error.message);
+            }
+            var emReativar = normEmail((sess && sess.user && sess.user.email) || existingSignupEmail);
+            if (emReativar) {
+                await sb.from("emails_cadastrados").update({ ativo: true }).eq("email", emReativar);
+            }
+            if (up.error) throw up.error;
+            askUpdatePass = false;
+            showUpdatePassForm = false;
+            existingSignupEmail = "";
+            if ($("pw_old")) $("pw_old").value = "";
+            if ($("pw_new")) $("pw_new").value = "";
+            if ($("pw_new2")) $("pw_new2").value = "";
+            render();
+            if ($("pw_msg")) {
+                $("pw_msg").style.color = "var(--s-resolvido)";
+                $("pw_msg").textContent = "Senha atualizada com sucesso.";
+            }
+        });
+        return;
+    }
+    if (a === "recpw") {
+        var recEm = normEmail(el.dataset.em || existingSignupEmail || (sess && sess.user && sess.user.email) || ($("le") && $("le").value));
+        if (!recEm) { setWarn("Informe o e-mail para enviar a recuperação de senha."); return; }
+        await act(async function () {
+            var res = await sb.auth.resetPasswordForEmail(recEm, { redirectTo: window.location.origin });
+            if (res.error) throw res.error;
+            setWarn("E-mail de recuperação enviado para " + recEm + ".");
+        });
         return;
     }
     if (a === "refresh") { await act(reload); return; }
@@ -479,14 +607,59 @@ document.addEventListener("click", async function (e) {
         var rawEm = normEmail($("em_new").value);
         var newRole = $("em_role").value === "admin" ? "admin" : "usuario";
         if (!rawEm || rawEm.indexOf("@") < 1) { setWarn("Informe um e-mail válido."); return; }
-        if (S.emails.some(function (x) { return normEmail(x.email) === rawEm; })) {
-            setWarn("Esse e-mail já está cadastrado.");
-            return;
-        }
         await act(async function () {
-            var ins = chk(await sb.from("emails_cadastrados").insert({ email: rawEm, papel: newRole, ativo: true }).select("*").single());
-            S.emails.push({ id: ins.id, email: normEmail(ins.email), papel: ins.papel === "admin" ? "admin" : "usuario", ativo: ins.ativo !== false });
-            S.emails.sort(function (x, y) { return x.email.localeCompare(y.email, "pt-BR"); });
+            var found = await sb
+                .from("emails_cadastrados")
+                .select("id, email, papel, ativo")
+                .eq("email", rawEm)
+                .maybeSingle();
+            if (found.error) throw found.error;
+
+            if (found.data) {
+                var upd = chk(await sb
+                    .from("emails_cadastrados")
+                    .update({ ativo: true, papel: newRole })
+                    .eq("id", found.data.id)
+                    .select("*")
+                    .single());
+                var idx = S.emails.findIndex(function (x) { return x.id === upd.id; });
+                var obj = { id: upd.id, email: normEmail(upd.email), papel: upd.papel === "admin" ? "admin" : "usuario", ativo: upd.ativo !== false };
+                if (idx > -1) S.emails[idx] = obj;
+                else S.emails.push(obj);
+                S.emails.sort(function (x, y) { return x.email.localeCompare(y.email, "pt-BR"); });
+                if ($("em_new")) $("em_new").value = "";
+                setWarn("E-mail já existia no Supabase: ativado e permissão atualizada.");
+            } else {
+                var ins = chk(await sb
+                    .from("emails_cadastrados")
+                    .insert({ email: rawEm, papel: newRole, ativo: true })
+                    .select("*")
+                    .single());
+                S.emails.push({ id: ins.id, email: normEmail(ins.email), papel: ins.papel === "admin" ? "admin" : "usuario", ativo: ins.ativo !== false });
+                S.emails.sort(function (x, y) { return x.email.localeCompare(y.email, "pt-BR"); });
+                if ($("em_new")) $("em_new").value = "";
+            }
+        }, true);
+        return;
+    }
+    if (a === "saverec") {
+        var p1 = $("rec_new").value, p2 = $("rec_new2").value, rm = $("rec_msg");
+        rm.style.color = "#dc2626";
+        if (!p1 || !p2) { rm.textContent = "Preencha a nova senha duas vezes."; return; }
+        if (p1.length < 6) { rm.textContent = "A senha precisa ter pelo menos 6 caracteres."; return; }
+        if (p1 !== p2) { rm.textContent = "As senhas não conferem."; return; }
+        await act(async function () {
+            var up = await sb.auth.updateUser({ password: p1 });
+            var emConta = normEmail((sess && sess.user && sess.user.email) || existingSignupEmail);
+            if (emConta) {
+                var rAtv = await sb.from("emails_cadastrados").update({ ativo: true }).eq("email", emConta);
+                if (rAtv.error) throw new Error(rAtv.error.message);
+            }
+            if (up.error) throw up.error;
+            recoveryMode = false;
+            if (window.history && history.replaceState) history.replaceState(null, "", window.location.pathname);
+            setWarn("Senha redefinida com sucesso! Você já pode usar o sistema.");
+            await reload();
         });
         return;
     }
@@ -515,7 +688,7 @@ document.addEventListener("click", async function (e) {
         if (role !== "admin") return;
         if (form && form.delem === v) {
             await act(async function () {
-                chk(await sb.from("emails_cadastrados").delete().eq("id", v));
+                chk(await sb.from("emails_cadastrados").update({ ativo: false }).eq("id", v));
                 S.emails = S.emails.filter(function (x) { return x.id !== v; });
                 form = null;
             });
@@ -567,8 +740,17 @@ document.addEventListener("paste", function (e) { if (!$("pv")) return; var it =
 /* ----- inicialização e login ----- */
 function boot() { booted = true; var m = sess && sess.user && sess.user.user_metadata; if (!S.author && m && m.nome) S.author = m.nome; act(reload); }
 sb.auth.onAuthStateChange(function (ev, s) {
-    if (ev === "SIGNED_OUT") { sess = null; booted = false; loaded = false; S.users = []; S.tickets = []; S.emails = []; sel = null; form = null; setWarn(""); render(); }
-    else if (ev === "SIGNED_IN" && s && !booted) { sess = s; setTimeout(boot, 0); }
+    if (ev === "PASSWORD_RECOVERY") {
+        sess = s;
+        recoveryMode = true;
+        render();
+        return;
+    }
+    if (ev === "SIGNED_OUT") {
+        sess = null; booted = false; loaded = false; recoveryMode = false;
+        S.users = []; S.tickets = []; S.emails = []; sel = null; form = null; setWarn(""); render();
+    }
+    else if (ev === "SIGNED_IN" && s && !booted && !recoveryMode) { sess = s; setTimeout(boot, 0); }
     else if (s) { sess = s; }
 });
 sb.auth.getSession().then(function (r) {
