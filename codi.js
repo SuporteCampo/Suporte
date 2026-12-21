@@ -14,6 +14,7 @@ var CL = ["Resolvido", "Fechado"], pend = [], closing = null, sess = null, boote
 var ST = ["Aberto", "Em andamento", "Aguardando", "Resolvido", "Fechado"], PR = ["Baixa", "Média", "Alta", "Urgente"], CAT = ["Hardware", "Software", "Rede", "Impressora", "E-mail", "Acesso/Senha", "Outro"];
 var S = { users: [], tickets: [], emails: [], author: "" }, view = "tickets", sel = null, form = null, f = { q: "", st: "" }, uf = { q: "", sort: "nome_asc" };
 var existingSignupEmail = "", askUpdatePass = false, showUpdatePassForm = false;
+var uPrintData = "";
 try { S.author = localStorage.getItem("chamados_autor") || ""; } catch (e) { }
 
 var sk = function (s) { return "s-" + s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s.*/, ""); };
@@ -68,6 +69,28 @@ function pvRender() { var p = $("pv"); if (p) p.innerHTML = pvHtml(); }
 function attachBox() { return '<div style="margin-top:8px"><label class="g" style="display:inline-block;cursor:pointer;font-size:14px;color:var(--acc);padding:7px 12px;border:1px solid var(--bd);border-radius:6px">📎 Anexar print<input type="file" id="fi" accept="image/*" multiple hidden></label> <small style="color:var(--mut)">ou cole com Ctrl+V</small><div id="pv" class="imgs">' + pvHtml() + '</div></div>'; }
 function imgsHtml(a) { return a && a.length ? '<div class="imgs">' + a.map(function (d) { return '<img class="th" src="' + d + '" alt="print">'; }).join("") + '</div>' : ""; }
 
+function setUPrint(dataUrl) {
+    uPrintData = dataUrl || "";
+    var box = $("uprint_box");
+    var img = $("uprint_prev");
+    if (box && img) {
+        if (uPrintData) {
+            img.src = uPrintData;
+            box.style.display = "block";
+        } else {
+            img.removeAttribute("src");
+            box.style.display = "none";
+        }
+    }
+}
+function handleUserPrintFile(file) {
+    if (!file || !file.type || file.type.indexOf("image/") !== 0) return;
+    pack(file, function (compressedDataUrl) {
+        if (form && form.u) form.clearPrint = false;
+        setUPrint(compressedDataUrl);
+    });
+}
+
 /* ----- acesso ao banco ----- */
 function chk(r) { if (r.error) throw r.error; return r.data; }
 async function fetchAll(tb) {
@@ -98,9 +121,11 @@ async function reload() {
     var an = adm ? await fetchAll("anexos") : [];
     var pl = adm ? await fetchAll("perfis") : [];
 
+    var paths = an.map(function (a) { return a.caminho; });
+    us.forEach(function (u) { if (u.print_caminho) paths.push(u.print_caminho); });
     var urls = {};
-    if (an.length) {
-        var r = await sb.storage.from(BUCKET).createSignedUrls(an.map(function (a) { return a.caminho; }), 3600);
+    if (paths.length) {
+        var r = await sb.storage.from(BUCKET).createSignedUrls(paths, 3600);
         if (r.error) throw r.error;
         (r.data || []).forEach(function (x) { if (x.signedUrl) urls[x.path] = x.signedUrl; });
     }
@@ -120,12 +145,15 @@ async function reload() {
             nome: u.nome,
             pc: u.pc,
             login: u.usuario_login || "",
-            senha: u.senha || "",
+            senha: "",
+            senha_id: u.senha_id || null,
             hasVault: !!u.senha_id,
             mem: u.memoria || "",
             cpu: u.processador || "",
             dep: u.departamento || "",
-            remoto: u.acesso_remoto || ""
+            remoto: u.acesso_remoto || "",
+            printCaminho: u.print_caminho || "",
+            printUrl: u.print_caminho && urls[u.print_caminho] ? urls[u.print_caminho] : ""
         };
     });
     S.emails = pl.map(function (p) {
@@ -378,10 +406,15 @@ function userRows() {
         var pwText = pwShown ? (u.senha || "(vazia)") : "••••••";
         var pwBtnLabel = pwShown ? "ocultar" : "mostrar";
         var pwOnAttr = pwShown ? "1" : "0";
+        var imgHtml = u.printUrl
+            ? '<div style="margin-top:6px"><img class="th" src="' + esc(u.printUrl) + '" alt="print" style="max-height:48px;border-radius:4px"></div>'
+            : "";
         return '<div class="row" style="cursor:default"><div class="grow"><div class="t">' + esc(u.nome) + (u.dep ? " · " + esc(u.dep) : "") + '</div>'
             + '<small>💻 ' + esc(u.pc) + (u.login ? " · login: " + esc(u.login) : "")
             + (canShowPw ? ' · 🔑 <span id="pw-' + u.id + '" data-on="' + pwOnAttr + '">' + esc(pwText) + '</span> <button class="g" style="padding:1px 8px;font-size:12px" data-a="pw" data-v="' + u.id + '">' + pwBtnLabel + '</button>' : "") + '</small>'
-            + '<small>' + extra + '</small></div>'
+            + '<small>' + extra + '</small>'
+            + imgHtml
+            + '</div>'
             + '<button class="g" data-a="editu" data-v="' + u.id + '">Editar</button>'
             + '<button class="g r" data-a="delu" data-v="' + u.id + '">' + (form && form.del === u.id ? "Confirmar?" : "Excluir") + '</button>'
             + '</div>';
@@ -389,6 +422,7 @@ function userRows() {
 }
 function usersView() {
     var e = form && form.u ? user(form.u) : null, g = function (k) { return esc(e && e[k]); };
+    var showPrint = uPrintData || (e && e.printUrl && !(form && form.clearPrint) ? e.printUrl : "");
     var sortOpts = [
         ["nome_asc", "Ordem alfabética (A → Z)"],
         ["nome_desc", "Ordem alfabética ao contrário (Z → A)"],
@@ -406,6 +440,15 @@ function usersView() {
         + fi("Quem usa *", "un", g("nome"), "ex.: Maria")
         + fi("Departamento", "ud", g("dep"), "ex.: Financeiro")
         + fi("Acesso remoto", "ur", g("remoto"), "ex.: AnyDesk 123 456 789")
+        + '<div style="grid-column:1/-1"><label>Print / Foto da máquina ou tela</label>'
+        + '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">'
+        + '<label class="g" style="cursor:pointer;padding:7px 12px;border:1px solid var(--bd);border-radius:6px">📷 Escolher print/foto<input type="file" id="ufi" accept="image/*" hidden></label>'
+        + '<small style="color:var(--mut)">Ou aperte <b>Ctrl+V</b> para colar um print screen</small>'
+        + '</div>'
+        + '<div id="uprint_box" style="display:' + (showPrint ? "block" : "none") + ';margin-top:8px">'
+        + '<img id="uprint_prev" class="th" src="' + esc(showPrint) + '" alt="print usuário" style="display:block;max-height:180px;margin-bottom:6px;border-radius:6px">'
+        + '<button type="button" class="g" data-a="rmuprint">Remover print</button>'
+        + '</div></div>'
         + '</div><button class="b" data-a="saveu">' + (e ? "Salvar alterações" : "Cadastrar") + '</button>' + (e ? ' <button class="g" data-a="cancel">Cancelar</button>' : "") + '</div>';
     h += '<div class="card"><h2 id="ucnt">Usuários (' + S.users.length + ')</h2>'
         + '<div class="bar" style="gap:8px;flex-wrap:wrap;margin-bottom:12px">'
@@ -452,7 +495,7 @@ document.addEventListener("click", async function (e) {
     if (e.target.classList && e.target.classList.contains("th")) { $("ovi").src = e.target.src; $("ov").hidden = false; return; }
     var el = e.target.closest("[data-a]"); if (!el || el.tagName === "SELECT") return;
     var a = el.dataset.a, v = el.dataset.v; setWarn(""); if (a !== "sendt") sent = 0;
-    if (["tab", "back", "open", "cancel", "newt"].indexOf(a) > -1) { pend = []; closing = null; form = null; }
+    if (["tab", "back", "open", "cancel", "newt"].indexOf(a) > -1) { pend = []; closing = null; form = null; uPrintData = ""; }
 
     if (a === "login") {
         loginNote = ""; $("lerr").textContent = "";
@@ -464,7 +507,7 @@ document.addEventListener("click", async function (e) {
     }
     if (a === "logout") {
         try { await sb.auth.signOut({ scope: "local" }); } catch (err) { }
-        sess = null; booted = false; loaded = false; S.users = []; S.tickets = []; S.emails = []; sel = null; form = null; setWarn("");
+        sess = null; booted = false; loaded = false; S.users = []; S.tickets = []; S.emails = []; sel = null; form = null; uPrintData = ""; setWarn("");
         render();
         return;
     }
@@ -559,6 +602,11 @@ document.addEventListener("click", async function (e) {
     }
     if (a === "refresh") { await act(reload); return; }
     if (a === "rmimg") { pend.splice(+v, 1); pvRender(); return; }
+    if (a === "rmuprint") {
+        if (form && form.u) form.clearPrint = true;
+        setUPrint("");
+        return;
+    }
     if (a === "tgl") { var inp = $("us"); inp.type = inp.type === "password" ? "text" : "password"; el.textContent = inp.type === "password" ? "mostrar" : "ocultar"; return; }
     if (a === "pw") {
         var uu = user(v);
@@ -641,8 +689,23 @@ document.addEventListener("click", async function (e) {
             remoto: $("ur").value.trim()
         };
         var editing = form && form.u ? user(form.u) : null;
+        var clearPrint = !!(form && form.clearPrint);
         var id = editing ? editing.id : uuid();
         await act(async function () {
+            var printCaminho = editing ? (editing.printCaminho || null) : null;
+            var printUrl = editing ? (editing.printUrl || "") : "";
+            if (uPrintData) {
+                var blob = await (await fetch(uPrintData)).blob();
+                var path = "usuarios/" + id + ".jpg";
+                var up = await sb.storage.from(BUCKET).upload(path, blob, { contentType: "image/jpeg", upsert: true });
+                if (up.error) throw new Error(authMsg(up.error.message));
+                printCaminho = path;
+                printUrl = uPrintData;
+            } else if (clearPrint) {
+                printCaminho = null;
+                printUrl = "";
+            }
+
             var savedRow = chk(await sb.from("usuarios").upsert({
                 id: id,
                 nome: d.nome,
@@ -651,20 +714,30 @@ document.addEventListener("click", async function (e) {
                 memoria: d.mem || null,
                 processador: d.cpu || null,
                 departamento: d.dep || null,
-                acesso_remoto: d.remoto || null
+                acesso_remoto: d.remoto || null,
+                print_caminho: printCaminho
             }).select("ordem_cadastro, senha_id").single());
 
             d.ordem = savedRow && savedRow.ordem_cadastro != null
                 ? Number(savedRow.ordem_cadastro)
                 : (editing ? editing.ordem : (S.users.reduce(function (m, item) { return Math.max(m, item.ordem || 0); }, 0) + 1));
 
-            chk(await sb.rpc("salvar_senha_maquina", { p_id: id, p_senha: rawSenha || null }));
-            d.hasVault = !!rawSenha;
+            var sid = savedRow && savedRow.senha_id ? savedRow.senha_id : (editing ? editing.senha_id : null);
+            if (rawSenha) {
+                var rpcSid = chk(await sb.rpc("salvar_senha_maquina", { p_id: id, p_senha: rawSenha }));
+                if (typeof rpcSid === "string" && rpcSid) sid = rpcSid;
+            }
+            d.senha_id = sid || null;
+            d.hasVault = !!d.senha_id;
+            d.senha = rawSenha || (editing ? editing.senha : "");
+            d.printCaminho = printCaminho || "";
+            d.printUrl = printUrl;
             if (editing) Object.assign(editing, d);
             else {
                 var nextIdx = S.users.reduce(function (m, item) { return Math.max(m, item._idx || 0); }, -1) + 1;
                 S.users.push(Object.assign({ id: id, _idx: nextIdx, ordem: d.ordem }, d));
             }
+            uPrintData = "";
             form = null;
         }, true);
         return;
@@ -778,7 +851,7 @@ document.addEventListener("click", async function (e) {
     else if (a === "fst") { f.st = v; rowLimit = 10; }
     else if (a === "open") { sel = v; }
     else if (a === "back") { sel = null; rowLimit = 10; }
-    else if (a === "editu") { form = { u: v }; render(); window.scrollTo({ top: 0, behavior: "smooth" }); return; }
+    else if (a === "editu") { uPrintData = ""; form = { u: v }; render(); window.scrollTo({ top: 0, behavior: "smooth" }); return; }
     else if (a === "more_rows") { rowLimit += 10; rows(); return; }
     render();
 });
@@ -803,6 +876,7 @@ document.addEventListener("change", async function (e) {
         await act(async function () { log(tl, "Vinculado à máquina cadastrada: " + mu.nome + " (" + mu.pc + ")."); tl.userId = mu.id; await persist(tl); }, true);
     }
     else if (el.id === "fi") { Array.prototype.forEach.call(el.files, addImg); el.value = ""; }
+    else if (el.id === "ufi") { if (el.files && el.files[0]) handleUserPrintFile(el.files[0]); el.value = ""; }
     else if (el.id === "st" || el.id === "en") { await timeChange(el); }
     else if (el.id === "tec") {
         var t2 = tk(sel), nv = el.value.trim();
@@ -819,7 +893,25 @@ document.addEventListener("input", function (e) {
     else if (e.target.id === "uq") { uf.q = e.target.value; userRows(); }
 });
 document.addEventListener("keydown", function (e) { if (e.key === "Enter" && (e.target.id === "le" || e.target.id === "lp" || e.target.id === "lp2" || e.target.id === "sn")) { var b = document.querySelector('[data-a="login"],[data-a="signup"]'); if (b) b.click(); } });
-document.addEventListener("paste", function (e) { if (!$("pv")) return; var it = (e.clipboardData || {}).items || []; for (var i = 0; i < it.length; i++) { if (it[i].type.indexOf("image") === 0) { addImg(it[i].getAsFile()); e.preventDefault(); } } });
+document.addEventListener("paste", function (e) {
+    var it = (e.clipboardData || {}).items || [];
+    if ($("uprint_box")) {
+        for (var i = 0; i < it.length; i++) {
+            if (it[i].type && it[i].type.indexOf("image/") === 0) {
+                handleUserPrintFile(it[i].getAsFile());
+                e.preventDefault();
+                return;
+            }
+        }
+    }
+    if (!$("pv")) return;
+    for (var j = 0; j < it.length; j++) {
+        if (it[j].type && it[j].type.indexOf("image/") === 0) {
+            addImg(it[j].getAsFile());
+            e.preventDefault();
+        }
+    }
+});
 
 /* ----- inicialização e login ----- */
 function boot() { booted = true; var m = sess && sess.user && sess.user.user_metadata; if (!S.author && m && m.nome) S.author = m.nome; act(reload); }
@@ -832,7 +924,7 @@ sb.auth.onAuthStateChange(function (ev, s) {
     }
     if (ev === "SIGNED_OUT") {
         sess = null; booted = false; loaded = false; recoveryMode = false;
-        S.users = []; S.tickets = []; S.emails = []; sel = null; form = null; setWarn(""); render();
+        S.users = []; S.tickets = []; S.emails = []; sel = null; form = null; uPrintData = ""; setWarn(""); render();
     }
     else if (ev === "SIGNED_IN" && s && !booted && !recoveryMode) { sess = s; setTimeout(boot, 0); }
     else if (s) { sess = s; }
