@@ -320,7 +320,7 @@ function rows() {
         var firstObs = obsList.length ? (obsList[0].text || "") : "";
         var hay = (pad(t.num) + " " + (t.title || "") + " " + (u.nome || "") + " " + (u.pc || "") + " " + firstObs).toLowerCase();
         return terms.every(function (w) { return hay.indexOf(w) > -1; });
-    }).sort(function (a, b) { return b.updated - a.updated; });
+    }).sort(function (a, b) { return (b.num || 0) - (a.num || 0); });
 
     var visible = filtered.slice(0, rowLimit);
     var restCount = filtered.length - visible.length;
@@ -339,7 +339,7 @@ function rows() {
             + '<div class="grow">'
             + '<div class="t">' + esc(t.title) + '</div>'
             + obsHtml
-            + '<small>' + esc(u.nome) + " · " + esc(u.pc) + " · " + esc(t.cat) + " · " + dt(t.updated) + (t.end ? " · ⏱ " + dur(t.start || t.created, t.end) : "") + '</small>'
+            + '<small>' + esc(u.nome) + " · " + esc(u.pc) + " · " + esc(t.cat) + " · " + dt(t.end || t.updated) + (t.end ? " · ⏱ " + dur(t.start || t.created, t.end) : "") + '</small>'
             + '</div>'
             + '<span class="pr ' + t.prio + '">' + t.prio + '</span>'
             + pill(t.status)
