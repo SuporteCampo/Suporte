@@ -5,6 +5,7 @@ var BUCKET = "prints";
 var DEFAULT_EMAIL = "chamados@gmail.com";
 var DEFAULT_PASS = "123456";
 var recoveryMode = false;
+var rowLimit = 10;
 /* ==================================== */
 
 var sb = supabase.createClient(SUPA_URL, SUPA_KEY);
@@ -282,21 +283,31 @@ function ticketForm() {
     if (!S.users.length) return '<div class="card empty">Cadastre pelo menos um usuário antes de abrir um chamado. <br><br><button class="b" data-a="tab" data-v="users">Ir para Usuários</button></div>';
     return '<div class="card"><h2>Novo chamado</h2><div class="grid"><div><label>Usuário solicitante</label><select id="fu">' + S.users.map(function (u) { return '<option value="' + u.id + '">' + esc(u.nome) + " — " + esc(u.pc) + '</option>'; }).join("") + '</select></div><div><label>Categoria</label><select id="fc">' + opts(CAT) + '</select></div><div><label>Prioridade</label><select id="fp">' + opts(PR, "Média") + '</select></div><div><label>Início do atendimento</label><input type="datetime-local" id="fs" value="' + lv(Date.now()) + '"></div></div><div style="margin-bottom:10px"><label>Título</label><input id="ft" style="width:100%;box-sizing:border-box"></div><div style="margin-bottom:10px"><label>Descrição do problema</label><textarea id="fd"></textarea>' + attachBox() + '</div><button class="b" data-a="savet">Abrir chamado</button> <button class="g" data-a="cancel">Cancelar</button></div>';
 }
+
 function rows() {
-    var q = f.q.toLowerCase();
-    var l = S.tickets.filter(function (t) {
+    var terms = String(f.q || "").toLowerCase().trim().split(/\s+/).filter(Boolean);
+    var filtered = S.tickets.filter(function (t) {
+        if (f.st && t.status !== f.st) return false;
+        if (!terms.length) return true;
         var u = user(t.userId) || {};
-        return (!f.st || t.status === f.st) && (!q || (pad(t.num) + t.title + (u.nome || "") + (u.pc || "")).toLowerCase().indexOf(q) > -1);
+        var obsList = (t.notes || []).filter(function (n) { return !n.sys && n.text; });
+        var firstObs = obsList.length ? (obsList[0].text || "") : "";
+        var hay = (pad(t.num) + " " + (t.title || "") + " " + (u.nome || "") + " " + (u.pc || "") + " " + firstObs).toLowerCase();
+        return terms.every(function (w) { return hay.indexOf(w) > -1; });
     }).sort(function (a, b) { return b.updated - a.updated; });
-    $("rows").innerHTML = l.length ? l.map(function (t) {
+
+    var visible = filtered.slice(0, rowLimit);
+    var restCount = filtered.length - visible.length;
+
+    var html = visible.length ? visible.map(function (t) {
         var u = user(t.userId) || { nome: t.sNome || "(sem vínculo)", pc: t.sPc || "-" };
         var obsList = (t.notes || []).filter(function (n) { return !n.sys && n.text; });
         var obsHtml = obsList.length
-        ? '<div class="row-obs"><div class="obs-first">'
+            ? '<div class="row-obs"><div class="obs-first">'
             + (obsList[0].author ? "<b>" + esc(obsList[0].author) + ":</b> " : "")
             + esc(obsList[0].text)
             + '</div></div>'
-        : "";
+            : "";
         return '<div class="row" data-a="open" data-v="' + t.id + '">'
             + '<span class="num">' + pad(t.num) + '</span>'
             + '<div class="grow">'
@@ -308,7 +319,14 @@ function rows() {
             + pill(t.status)
             + '</div>';
     }).join("") : '<div class="empty">Nenhum chamado encontrado.</div>';
+
+    if (restCount > 0) {
+        html += '<div style="text-align:center;margin-top:12px"><button class="g" data-a="more_rows">Exibir mais (' + restCount + ' restante' + (restCount > 1 ? "s" : "") + ')</button></div>';
+    }
+
+    $("rows").innerHTML = html;
 }
+
 function detail(t) {
     var u = user(t.userId) || { nome: t.sNome || "(sem vínculo)", pc: t.sPc || "-", dep: t.sDep || "" };
     var delBtn = role === "admin"
@@ -334,7 +352,7 @@ function usersView() {
         + fi("Processador", "uc", g("cpu"), "ex.: Intel Core i5-10400")
         + fi("Quem usa *", "un", g("nome"), "ex.: Maria")
         + fi("Departamento", "ud", g("dep"), "ex.: Financeiro")
-        + fi("Acesso remoto", "ur", g("remoto"), "ex.: AnyDesk 123 456 789 / RustDesk")
+        + fi("Acesso remoto", "ur", g("remoto"), "ex.: AnyDesk 123 456 789")
         + '</div><button class="b" data-a="saveu">' + (e ? "Salvar alterações" : "Cadastrar") + '</button>' + (e ? ' <button class="g" data-a="cancel">Cancelar</button>' : "") + '</div>';
     h += '<div class="card"><h2>Usuários (' + S.users.length + ')</h2><div class="wrap">';
     h += S.users.length ? S.users.map(function (u) {
@@ -719,6 +737,7 @@ document.addEventListener("click", async function (e) {
     else if (a === "open") { sel = v; }
     else if (a === "back") { sel = null; }
     else if (a === "editu") { form = { u: v }; render(); window.scrollTo({ top: 0, behavior: "smooth" }); return; }
+    else if (a === "more_rows") { rowLimit += 10; rows(); return; }
     render();
 });
 
