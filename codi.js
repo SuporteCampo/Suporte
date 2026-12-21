@@ -12,15 +12,19 @@ var loginNote = "";
 var sb = supabase.createClient(SUPA_URL, SUPA_KEY);
 var CL = ["Resolvido", "Fechado"], pend = [], closing = null, sess = null, booted = false, loaded = false, busy = false, loginMode = "in", role = "usuario", sent = 0;
 var ST = ["Aberto", "Em andamento", "Aguardando", "Resolvido", "Fechado"], PR = ["Baixa", "Média", "Alta", "Urgente"], CAT = ["Hardware", "Software", "Rede", "Impressora", "E-mail", "Acesso/Senha", "Outro"];
-var S = { users: [], tickets: [], emails: [], author: "" }, view = "tickets", sel = null, form = null, f = { q: "", st: "" };
+var S = { users: [], tickets: [], emails: [], author: "" }, view = "tickets", sel = null, form = null, f = { q: "", st: "" }, uf = { q: "", sort: "nome_asc" };
 var existingSignupEmail = "", askUpdatePass = false, showUpdatePassForm = false;
 try { S.author = localStorage.getItem("chamados_autor") || ""; } catch (e) { }
 
 var sk = function (s) { return "s-" + s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s.*/, ""); };
-function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) {
+        return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c];
+    });
+}
 function normEmail(v) { return String(v || "").trim().toLowerCase(); }
 function dt(t) { return new Date(t).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }); }
-function uuid() { return window.crypto && crypto.randomUUID ? crypto.randomUUID() : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function (c) { var r = Math.random() * 16 | 0; return (c === "x" ? r : r & 3 | 8).toString(16); }); }
+function uuid() { return window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function (c) { var r = Math.random() * 16 | 0; return (c === "x" ? r : r & 3 | 8).toString(16); }); }
 function iso(ms) { return new Date(ms).toISOString(); }
 function user(id) { return S.users.find(function (u) { return u.id === id; }); }
 function tk(id) { return S.tickets.find(function (t) { return t.id === id; }); }
@@ -109,19 +113,21 @@ async function reload() {
     });
     ob.forEach(function (o) { var t = T[o.chamado_id]; if (t) t.notes.push({ id: o.id, t: Date.parse(o.criado_em), text: o.texto, author: o.autor || "", sys: !!o.sistema, imgs: byObs[o.id] || [], files: [] }); });
     tickets.forEach(function (t) { t.notes.sort(function (a, b) { return a.t - b.t; }); });
-    S.users = us.map(function (u) {
+    S.users = us.map(function (u, idx) {
         return {
             id: u.id,
+            ordem: u.ordem_cadastro != null ? Number(u.ordem_cadastro) : (idx + 1),
             nome: u.nome,
             pc: u.pc,
             login: u.usuario_login || "",
             senha: u.senha || "",
+            hasVault: !!u.senha_id,
             mem: u.memoria || "",
             cpu: u.processador || "",
             dep: u.departamento || "",
             remoto: u.acesso_remoto || ""
         };
-    }).sort(function (a, b) { return a.nome.localeCompare(b.nome, "pt-BR"); });
+    });
     S.emails = pl.map(function (p) {
         return { id: p.id, email: normEmail(p.email), nome: p.nome || "", papel: p.papel === "admin" ? "admin" : "usuario", ativo: p.ativo !== false };
     }).sort(function (a, b) { return a.email.localeCompare(b.email, "pt-BR"); });
@@ -259,7 +265,7 @@ function render() {
     if (!sess) { $("app").innerHTML = loginView(); return; }
     if (!loaded) { $("app").innerHTML = '<div class="card empty">Carregando…<br><br><button class="g" data-a="refresh">Tentar novamente</button></div>'; return; }
     if (role !== "admin") { $("app").innerHTML = portalView(); return; }
-    if (view === "users") $("app").innerHTML = usersView();
+    if (view === "users") { $("app").innerHTML = usersView(); userRows(); }
     else if (view === "emails") $("app").innerHTML = emailsView();
     else $("app").innerHTML = (sel && tk(sel) ? detail(tk(sel)) : listView());
     if (view === "tickets" && !(sel && tk(sel))) rows();
@@ -334,8 +340,63 @@ function detail(t) {
     return h;
 }
 function fi(l, id, v, ph) { return '<div><label>' + l + '</label><input id="' + id + '" value="' + v + '"' + (ph ? ' placeholder="' + ph + '"' : "") + '></div>'; }
+function normBusca(v) {
+    return String(v || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+}
+function getFilteredUsers() {
+    var terms = normBusca(uf.q).trim().split(/\s+/).filter(Boolean);
+    var list = S.users.filter(function (u) {
+        if (!terms.length) return true;
+        var hay = normBusca((u.nome || "") + " " + (u.pc || "") + " " + (u.login || ""));
+        return terms.every(function (w) { return hay.indexOf(w) > -1; });
+    });
+    return list.sort(function (a, b) {
+        if (uf.sort === "nome_desc") return b.nome.localeCompare(a.nome, "pt-BR");
+        if (uf.sort === "cad_asc") return (a.ordem || 0) - (b.ordem || 0);
+        if (uf.sort === "cad_desc") return (b.ordem || 0) - (a.ordem || 0);
+        return a.nome.localeCompare(b.nome, "pt-BR");
+    });
+}
+function userRows() {
+    var box = $("uro");
+    if (!box) return;
+    var list = getFilteredUsers();
+    var cnt = $("ucnt");
+    if (cnt) cnt.textContent = list.length === S.users.length
+        ? "Usuários (" + S.users.length + ")"
+        : "Usuários (" + list.length + " de " + S.users.length + ")";
+    box.innerHTML = list.length ? list.map(function (u) {
+        var n = S.tickets.filter(function (t) { return t.userId === u.id; }).length;
+        var extra = [
+            u.mem ? "🧠 " + esc(u.mem) : "",
+            u.cpu ? "⚙️ " + esc(u.cpu) : "",
+            u.remoto ? "🖥️ Remoto: " + esc(u.remoto) : "",
+            n + " chamado(s)"
+        ].filter(Boolean).join(" · ");
+        var canShowPw = !!(u.senha || u.hasVault);
+        var pwShown = !!(u._pwOpen && canShowPw);
+        var pwText = pwShown ? (u.senha || "(vazia)") : "••••••";
+        var pwBtnLabel = pwShown ? "ocultar" : "mostrar";
+        var pwOnAttr = pwShown ? "1" : "0";
+        return '<div class="row" style="cursor:default"><div class="grow"><div class="t">' + esc(u.nome) + (u.dep ? " · " + esc(u.dep) : "") + '</div>'
+            + '<small>💻 ' + esc(u.pc) + (u.login ? " · login: " + esc(u.login) : "")
+            + (canShowPw ? ' · 🔑 <span id="pw-' + u.id + '" data-on="' + pwOnAttr + '">' + esc(pwText) + '</span> <button class="g" style="padding:1px 8px;font-size:12px" data-a="pw" data-v="' + u.id + '">' + pwBtnLabel + '</button>' : "") + '</small>'
+            + '<small>' + extra + '</small></div>'
+            + '<button class="g" data-a="editu" data-v="' + u.id + '">Editar</button>'
+            + '<button class="g r" data-a="delu" data-v="' + u.id + '">' + (form && form.del === u.id ? "Confirmar?" : "Excluir") + '</button>'
+            + '</div>';
+    }).join("") : '<div class="empty">Nenhum usuário encontrado.</div>';
+}
 function usersView() {
     var e = form && form.u ? user(form.u) : null, g = function (k) { return esc(e && e[k]); };
+    var sortOpts = [
+        ["nome_asc", "Ordem alfabética (A → Z)"],
+        ["nome_desc", "Ordem alfabética ao contrário (Z → A)"],
+        ["cad_asc", "Ordem de cadastro (mais antigos)"],
+        ["cad_desc", "Ordem de cadastro ao contrário (mais novos)"]
+    ].map(function (o) {
+        return '<option value="' + o[0] + '"' + (uf.sort === o[0] ? " selected" : "") + '>' + o[1] + '</option>';
+    }).join("");
     var h = '<div class="card"><h2>' + (e ? "Editar usuário" : "Cadastrar usuário") + '</h2><div class="grid">'
         + fi("Nome do computador *", "up", g("pc"), "ex.: PC-FINANCEIRO-02")
         + fi("Nome de usuário de entrada", "ul", g("login"), "ex.: maria.silva")
@@ -346,24 +407,12 @@ function usersView() {
         + fi("Departamento", "ud", g("dep"), "ex.: Financeiro")
         + fi("Acesso remoto", "ur", g("remoto"), "ex.: AnyDesk 123 456 789")
         + '</div><button class="b" data-a="saveu">' + (e ? "Salvar alterações" : "Cadastrar") + '</button>' + (e ? ' <button class="g" data-a="cancel">Cancelar</button>' : "") + '</div>';
-    h += '<div class="card"><h2>Usuários (' + S.users.length + ')</h2><div class="wrap">';
-    h += S.users.length ? S.users.map(function (u) {
-        var n = S.tickets.filter(function (t) { return t.userId === u.id; }).length;
-        var extra = [
-            u.mem ? "🧠 " + esc(u.mem) : "",
-            u.cpu ? "⚙️ " + esc(u.cpu) : "",
-            u.remoto ? "🖥️ Remoto: " + esc(u.remoto) : "",
-            n + " chamado(s)"
-        ].filter(Boolean).join(" · ");
-        return '<div class="row" style="cursor:default"><div class="grow"><div class="t">' + esc(u.nome) + (u.dep ? " · " + esc(u.dep) : "") + '</div>'
-            + '<small>💻 ' + esc(u.pc) + (u.login ? " · login: " + esc(u.login) : "")
-            + (u.senha ? ' · 🔑 <span id="pw-' + u.id + '">••••••</span> <button class="g" style="padding:1px 8px;font-size:12px" data-a="pw" data-v="' + u.id + '">mostrar</button>' : "") + '</small>'
-            + '<small>' + extra + '</small></div>'
-            + '<button class="g" data-a="editu" data-v="' + u.id + '">Editar</button>'
-            + '<button class="g r" data-a="delu" data-v="' + u.id + '">' + (form && form.del === u.id ? "Confirmar?" : "Excluir") + '</button>'
-            + '</div>';
-    }).join("") : '<div class="empty">Nenhum usuário cadastrado.</div>';
-    return h + '</div></div>';
+    h += '<div class="card"><h2 id="ucnt">Usuários (' + S.users.length + ')</h2>'
+        + '<div class="bar" style="gap:8px;flex-wrap:wrap;margin-bottom:12px">'
+        + '<input id="uq" placeholder="Buscar por nome de usuário, computador ou quem usa…" value="' + esc(uf.q) + '" style="flex:1;min-width:220px">'
+        + '<select id="usort" style="min-width:230px">' + sortOpts + '</select>'
+        + '</div><div id="uro" class="wrap"></div></div>';
+    return h;
 }
 
 function emailsView() {
@@ -511,7 +560,29 @@ document.addEventListener("click", async function (e) {
     if (a === "refresh") { await act(reload); return; }
     if (a === "rmimg") { pend.splice(+v, 1); pvRender(); return; }
     if (a === "tgl") { var inp = $("us"); inp.type = inp.type === "password" ? "text" : "password"; el.textContent = inp.type === "password" ? "mostrar" : "ocultar"; return; }
-    if (a === "pw") { var spw = $("pw-" + v), uu = user(v); if (spw && uu) { var on = spw.dataset.on === "1"; spw.textContent = on ? "••••••" : (uu.senha || ""); spw.dataset.on = on ? "" : "1"; el.textContent = on ? "mostrar" : "ocultar"; } return; }
+    if (a === "pw") {
+        var uu = user(v);
+        if (!uu) return;
+
+        if (uu._pwOpen) {
+            uu._pwOpen = false;
+            render();
+            return;
+        }
+
+        if (uu.hasVault || uu.senha_id) {
+            await act(async function () {
+                var r = await sb.rpc("ver_senha_maquina", { p_id: v });
+                var val = chk(r);
+                uu.senha = val == null ? "" : String(val);
+                uu._pwOpen = true;
+            });
+        } else {
+            uu._pwOpen = true;
+            render();
+        }
+        return;
+    }
     if (a === "now") { $("ce").value = lv(Date.now()); return; }
     if (a === "doclose") { await doClose(); return; }
     if (a === "cancelclose") { closing = null; render(); return; }
@@ -558,11 +629,12 @@ document.addEventListener("click", async function (e) {
     if (a === "saveu") {
         var nm = $("un").value.trim(), pc = $("up").value.trim();
         if (!nm || !pc) { (pc ? $("un") : $("up")).focus(); setWarn("Preencha 'Nome do computador' e 'Quem usa'."); return; }
+        var rawSenha = $("us").value;
         var d = {
             nome: nm,
             pc: pc,
             login: $("ul").value.trim(),
-            senha: $("us").value,
+            senha: rawSenha,
             mem: $("um").value.trim(),
             cpu: $("uc").value.trim(),
             dep: $("ud").value.trim(),
@@ -571,20 +643,28 @@ document.addEventListener("click", async function (e) {
         var editing = form && form.u ? user(form.u) : null;
         var id = editing ? editing.id : uuid();
         await act(async function () {
-            chk(await sb.from("usuarios").upsert({
+            var savedRow = chk(await sb.from("usuarios").upsert({
                 id: id,
                 nome: d.nome,
                 pc: d.pc,
                 usuario_login: d.login || null,
-                senha: d.senha || null,
                 memoria: d.mem || null,
                 processador: d.cpu || null,
                 departamento: d.dep || null,
                 acesso_remoto: d.remoto || null
-            }));
+            }).select("ordem_cadastro, senha_id").single());
+
+            d.ordem = savedRow && savedRow.ordem_cadastro != null
+                ? Number(savedRow.ordem_cadastro)
+                : (editing ? editing.ordem : (S.users.reduce(function (m, item) { return Math.max(m, item.ordem || 0); }, 0) + 1));
+
+            chk(await sb.rpc("salvar_senha_maquina", { p_id: id, p_senha: rawSenha || null }));
+            d.hasVault = !!rawSenha;
             if (editing) Object.assign(editing, d);
-            else S.users.push(Object.assign({ id: id }, d));
-            S.users.sort(function (x, y) { return x.nome.localeCompare(y.nome, "pt-BR"); });
+            else {
+                var nextIdx = S.users.reduce(function (m, item) { return Math.max(m, item._idx || 0); }, -1) + 1;
+                S.users.push(Object.assign({ id: id, _idx: nextIdx, ordem: d.ordem }, d));
+            }
             form = null;
         }, true);
         return;
@@ -692,12 +772,12 @@ document.addEventListener("click", async function (e) {
         }
         form = { delem: v };
     }
-    else if (a === "tab") { view = v; sel = null; form = null; }
+    else if (a === "tab") { view = v; sel = null; form = null; rowLimit = 10; }
     else if (a === "newt") { form = "t"; }
     else if (a === "cancel") { form = null; }
-    else if (a === "fst") { f.st = v; }
+    else if (a === "fst") { f.st = v; rowLimit = 10; }
     else if (a === "open") { sel = v; }
-    else if (a === "back") { sel = null; }
+    else if (a === "back") { sel = null; rowLimit = 10; }
     else if (a === "editu") { form = { u: v }; render(); window.scrollTo({ top: 0, behavior: "smooth" }); return; }
     else if (a === "more_rows") { rowLimit += 10; rows(); return; }
     render();
@@ -728,9 +808,16 @@ document.addEventListener("change", async function (e) {
         var t2 = tk(sel), nv = el.value.trim();
         if ((t2.tech || "") !== nv) await act(async function () { log(t2, "Técnico responsável: " + (nv || "nenhum") + "."); t2.tech = nv; await persist(t2); }, true);
     }
+    else if (el.id === "usort") {
+        uf.sort = el.value;
+        userRows();
+    }
 });
 
-document.addEventListener("input", function (e) { if (e.target.id === "q") { f.q = e.target.value; rows(); } });
+document.addEventListener("input", function (e) {
+    if (e.target.id === "q") { f.q = e.target.value; rowLimit = 10; rows(); }
+    else if (e.target.id === "uq") { uf.q = e.target.value; userRows(); }
+});
 document.addEventListener("keydown", function (e) { if (e.key === "Enter" && (e.target.id === "le" || e.target.id === "lp" || e.target.id === "lp2" || e.target.id === "sn")) { var b = document.querySelector('[data-a="login"],[data-a="signup"]'); if (b) b.click(); } });
 document.addEventListener("paste", function (e) { if (!$("pv")) return; var it = (e.clipboardData || {}).items || []; for (var i = 0; i < it.length; i++) { if (it[i].type.indexOf("image") === 0) { addImg(it[i].getAsFile()); e.preventDefault(); } } });
 
