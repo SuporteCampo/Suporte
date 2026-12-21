@@ -6,6 +6,7 @@ var DEFAULT_EMAIL = "chamados@gmail.com";
 var DEFAULT_PASS = "123456";
 var recoveryMode = false;
 var rowLimit = 10;
+var loginNote = "";
 /* ==================================== */
 
 var sb = supabase.createClient(SUPA_URL, SUPA_KEY);
@@ -77,28 +78,21 @@ async function fetchAll(tb) {
 }
 
 async function reload() {
-    var pf = await sb.from("perfis").select("papel").eq("id", sess.user.id).maybeSingle();
+    var pf = await sb.from("perfis").select("papel,ativo").eq("id", sess.user.id).maybeSingle();
     if (pf.error) throw pf.error;
-
-    var myEmail = normEmail(sess.user && sess.user.email);
-    var emSelf = myEmail
-        ? await sb.from("emails_cadastrados").select("id, email, papel, ativo").eq("email", myEmail).maybeSingle()
-        : { data: null, error: null };
-    if (emSelf.error) throw emSelf.error;
-
-    if (emSelf.data && emSelf.data.ativo === false) {
+    if (pf.data && pf.data.ativo === false) {
         try { await sb.auth.signOut({ scope: "local" }); } catch (e) { }
         sess = null; booted = false; loaded = false;
-        throw new Error("Este e-mail está inativo no sistema. Fale com o administrador.");
+        loginNote = "Esta conta está inativa. Fale com o administrador.";
+        throw new Error("Esta conta está inativa. Fale com o administrador.");
     }
-
-    role = (emSelf.data && emSelf.data.papel) || (pf.data && pf.data.papel) || "usuario";
+    role = (pf.data && pf.data.papel) || "usuario";
     var adm = role === "admin";
     var us = adm ? await fetchAll("usuarios") : [];
     var cs = await fetchAll("chamados");
     var ob = adm ? await fetchAll("observacoes") : [];
     var an = adm ? await fetchAll("anexos") : [];
-    var emList = adm ? await fetchAll("emails_cadastrados") : [];
+    var pl = adm ? await fetchAll("perfis") : [];
 
     var urls = {};
     if (an.length) {
@@ -110,7 +104,7 @@ async function reload() {
     an.forEach(function (a) { if (urls[a.caminho]) (byObs[a.observacao_id] = byObs[a.observacao_id] || []).push(urls[a.caminho]); });
     var T = {};
     var tickets = cs.map(function (c) {
-        var t = { id: c.id, num: c.num, title: c.titulo, desc: c.descricao || "", userId: c.usuario_id, cat: c.categoria, prio: c.prioridade, status: c.status, tech: c.tecnico || "", start: Date.parse(c.inicio), end: c.termino ? Date.parse(c.termino) : null, created: Date.parse(c.criado_em), updated: Date.parse(c.atualizado_em), sNome: c.solicitante_nome || "", sPc: c.solicitante_pc || "", sDep: c.solicitante_dep || "", notes: [], _q: [] };
+        var t = { id: c.id, num: c.num, title: c.titulo, desc: c.descricao || "", userId: c.usuario_id, cat: c.categoria, prio: c.prioridade, status: c.status, tech: c.tecnico || "", start: Date.parse(c.inicio), end: c.termino ? Date.parse(c.termino) : null, created: Date.parse(c.criado_em), updated: Date.parse(c.atualizado_em), sNome: c.solicitante_nome || "", sPc: c.solicitante_pc || "", sDep: c.solicitante_dep || "", owner: c.aberto_por || "", notes: [], _q: [] };
         T[c.id] = t; return t;
     });
     ob.forEach(function (o) { var t = T[o.chamado_id]; if (t) t.notes.push({ id: o.id, t: Date.parse(o.criado_em), text: o.texto, author: o.autor || "", sys: !!o.sistema, imgs: byObs[o.id] || [], files: [] }); });
@@ -128,10 +122,8 @@ async function reload() {
             remoto: u.acesso_remoto || ""
         };
     }).sort(function (a, b) { return a.nome.localeCompare(b.nome, "pt-BR"); });
-    S.emails = emList.filter(function (item) {
-        return item.ativo !== false;
-    }).map(function (item) {
-        return { id: item.id, email: normEmail(item.email), papel: item.papel === "admin" ? "admin" : "usuario", ativo: item.ativo !== false };
+    S.emails = pl.map(function (p) {
+        return { id: p.id, email: normEmail(p.email), nome: p.nome || "", papel: p.papel === "admin" ? "admin" : "usuario", ativo: p.ativo !== false };
     }).sort(function (a, b) { return a.email.localeCompare(b.email, "pt-BR"); });
     S.tickets = tickets;
     loaded = true;
@@ -230,7 +222,7 @@ function loginView() {
         + '<div style="margin-bottom:10px"><label>E-mail</label><input id="le" type="email" autocomplete="username" value="' + (up ? esc(existingSignupEmail) : esc(DEFAULT_EMAIL)) + '"></div>'
         + '<div style="margin-bottom:10px"><label>Senha' + (up ? ' (mín. 6 caracteres)' : '') + '</label><input id="lp" type="password" autocomplete="' + (up ? "new-password" : "current-password") + '" value="' + (up ? "" : esc(DEFAULT_PASS)) + '"></div>'
         + (up ? '<div style="margin-bottom:10px"><label>Confirmar senha</label><input id="lp2" type="password" autocomplete="new-password"></div>' : '')
-        + '<p id="lerr" style="color:#dc2626;margin:0 0 8px"></p>'
+        + '<p id="lerr" style="color:#dc2626;margin:0 0 8px">' + esc(loginNote) + '</p>'
         + (up && askUpdatePass && !showUpdatePassForm
             ? '<div class="card warn" style="margin:10px 0"><p style="margin:0 0 8px">O e-mail <b>' + esc(existingSignupEmail) + '</b> já existe. Deseja atualizar a senha?</p>'
             + '<button class="b" data-a="open_upd_pw">Sim, atualizar senha</button> '
@@ -375,22 +367,22 @@ function usersView() {
 }
 
 function emailsView() {
-    var h = '<div class="card"><h2>Cadastrar e-mail e permissão</h2><div class="grid">'
-        + fi("E-mail *", "em_new", "", "ex.: pessoa@empresa.com")
-        + '<div><label>Permissão</label><select id="em_role"><option value="usuario">Usuário padrão</option><option value="admin">Administrador (ADM)</option></select></div>'
-        + '</div><button class="b" data-a="addemail">Cadastrar e-mail</button></div>';
-
-    h += '<div class="card"><h2>E-mails cadastrados (' + S.emails.length + ')</h2>';
-    h += S.emails.length ? S.emails.map(function (item) {
-        var nextRole = item.papel === "admin" ? "usuario" : "admin";
-        return '<div class="row" style="cursor:default">'
-            + '<div class="grow"><div class="t">' + esc(item.email) + '</div>'
-            + '<small>Permissão: <b>' + esc(item.papel) + '</b> · Status: <b>' + (item.ativo ? "Ativo" : "Inativo") + '</b></small></div>'
-            + '<button class="g" data-a="toggrole" data-v="' + item.id + '" data-r="' + nextRole + '">' + (item.papel === "admin" ? "Tornar usuário" : "Tornar ADM") + '</button>'
-            + '<button class="g" data-a="toggativo" data-v="' + item.id + '">' + (item.ativo ? "Inativar" : "Ativar") + '</button>'
-            + '<button class="g r" data-a="delemail" data-v="' + item.id + '">' + (form && form.delem === item.id ? "Confirmar?" : "Excluir") + '</button>'
-            + '</div>';
-    }).join("") : '<div class="empty">Nenhum e-mail cadastrado.</div>';
+    var me = sess && sess.user && sess.user.id;
+    var h = '<div class="card"><h2>Dar permissão de administrador</h2>'
+        + '<p style="margin:0 0 10px;color:var(--mut);font-size:13px">Digite o e-mail de uma conta que já foi criada (a pessoa precisa clicar em “Criar conta” antes).</p>'
+        + '<div class="bar"><input id="em_new" type="email" placeholder="ex.: pessoa@empresa.com"><button class="b" data-a="mkadm">Dar permissão ADM</button></div></div>';
+    h += '<div class="card"><h2>Contas cadastradas (' + S.emails.length + ')</h2>';
+    h += S.emails.length ? S.emails.map(function (c) {
+        var self = c.id === me, shared = c.email === normEmail(DEFAULT_EMAIL);
+        var n = S.tickets.filter(function (t) { return t.owner === c.id; }).length;
+        var btns = self ? '<small style="color:var(--mut)">(você)</small>'
+            : '<button class="g" data-a="toggrole" data-v="' + c.id + '">' + (c.papel === "admin" ? "Remover ADM" : "Tornar ADM") + '</button>'
+            + '<button class="g" data-a="toggativo" data-v="' + c.id + '">' + (c.ativo ? "Inativar" : "Reativar") + '</button>'
+            + '<button class="g r" data-a="delemail" data-v="' + c.id + '">' + (form && form.delem === c.id ? "Confirmar exclusão?" : "Excluir") + '</button>';
+        return '<div class="row" style="cursor:default"><div class="grow"><div class="t">' + esc(c.email) + (c.nome ? " · " + esc(c.nome) : "") + '</div>'
+            + '<small>' + (c.papel === "admin" ? "Administrador" : "Usuário") + (shared ? " · conta compartilhada" : "") + " · " + n + ' chamado(s)</small></div>'
+            + '<span class="pill" style="color:var(--' + (c.ativo ? "s-resolvido" : "s-fechado") + ')">' + (c.ativo ? "Ativa" : "Inativa") + '</span>' + btns + '</div>';
+    }).join("") : '<div class="empty">Nenhuma conta cadastrada.</div>';
     return h + '</div>';
 }
 
@@ -414,6 +406,7 @@ document.addEventListener("click", async function (e) {
     if (["tab", "back", "open", "cancel", "newt"].indexOf(a) > -1) { pend = []; closing = null; form = null; }
 
     if (a === "login") {
+        loginNote = ""; $("lerr").textContent = "";
         var em = normEmail($("le").value), pw = $("lp").value;
         if (!em || !pw) { $("lerr").textContent = "Informe e-mail e senha."; return; }
         var lr = await sb.auth.signInWithPassword({ email: em, password: pw });
@@ -454,10 +447,6 @@ document.addEventListener("click", async function (e) {
         if (sp.length < 6) { er.textContent = "A senha precisa ter pelo menos 6 caracteres."; return; }
         if (sp !== sp2) { er.textContent = "As senhas não conferem."; return; }
         var sr = await sb.auth.signUp({ email: se, password: sp, options: { data: { nome: sn } } });
-        await sb.from("emails_cadastrados").upsert(
-            { email: se, papel: "usuario", ativo: true },
-            { onConflict: "email" }
-        );
         if (sr.error) {
             if (/already registered|already been registered|user already exists/i.test(sr.error.message || "")) {
                 existingSignupEmail = se;
@@ -467,6 +456,9 @@ document.addEventListener("click", async function (e) {
             }
             er.textContent = authMsg(sr.error.message);
             return;
+        }
+        if (sr.data && sr.data.user && sr.data.user.identities && sr.data.user.identities.length === 0) {
+            existingSignupEmail = se; askUpdatePass = true; render(); return;
         }
         S.author = sn; try { localStorage.setItem("chamados_autor", sn); } catch (e2) { }
         if (!(sr.data && sr.data.session)) { loginMode = "in"; render(); $("lerr").style.color = "var(--s-resolvido)"; $("lerr").textContent = "Conta criada! Confirme o e-mail que enviamos e depois faça login."; }
@@ -491,15 +483,6 @@ document.addEventListener("click", async function (e) {
                 if (checkOld.error) throw new Error("Senha antiga incorreta.");
             }
             var up = await sb.auth.updateUser({ password: newPw });
-            var emConta = normEmail((sess && sess.user && sess.user.email) || existingSignupEmail);
-            if (emConta) {
-                var rAtv = await sb.from("emails_cadastrados").update({ ativo: true }).eq("email", emConta);
-                if (rAtv.error) throw new Error(rAtv.error.message);
-            }
-            var emReativar = normEmail((sess && sess.user && sess.user.email) || existingSignupEmail);
-            if (emReativar) {
-                await sb.from("emails_cadastrados").update({ ativo: true }).eq("email", emReativar);
-            }
             if (up.error) throw up.error;
             askUpdatePass = false;
             showUpdatePassForm = false;
@@ -636,43 +619,17 @@ document.addEventListener("click", async function (e) {
         }
         form = { deltk: v };
     }
-    else if (a === "addemail") {
+    else if (a === "mkadm") {
         if (role !== "admin") return;
-        var rawEm = normEmail($("em_new").value);
-        var newRole = $("em_role").value === "admin" ? "admin" : "usuario";
-        if (!rawEm || rawEm.indexOf("@") < 1) { setWarn("Informe um e-mail válido."); return; }
+        var mem = normEmail($("em_new").value);
+        if (!mem || mem.indexOf("@") < 1) { setWarn("Informe um e-mail válido."); return; }
+        var acc = S.emails.find(function (x) { return x.email === mem; });
+        if (!acc) { setWarn("Nenhuma conta com esse e-mail. A pessoa precisa criar a conta antes (botão “Criar conta” na tela de entrada)."); return; }
+        if (mem === normEmail(DEFAULT_EMAIL)) { setWarn("Esta é a conta compartilhada de abertura de chamados. Não dê permissão de ADM a ela."); return; }
+        if (acc.papel === "admin") { setWarn("Esse e-mail já é administrador."); return; }
         await act(async function () {
-            var found = await sb
-                .from("emails_cadastrados")
-                .select("id, email, papel, ativo")
-                .eq("email", rawEm)
-                .maybeSingle();
-            if (found.error) throw found.error;
-
-            if (found.data) {
-                var upd = chk(await sb
-                    .from("emails_cadastrados")
-                    .update({ ativo: true, papel: newRole })
-                    .eq("id", found.data.id)
-                    .select("*")
-                    .single());
-                var idx = S.emails.findIndex(function (x) { return x.id === upd.id; });
-                var obj = { id: upd.id, email: normEmail(upd.email), papel: upd.papel === "admin" ? "admin" : "usuario", ativo: upd.ativo !== false };
-                if (idx > -1) S.emails[idx] = obj;
-                else S.emails.push(obj);
-                S.emails.sort(function (x, y) { return x.email.localeCompare(y.email, "pt-BR"); });
-                if ($("em_new")) $("em_new").value = "";
-                setWarn("E-mail já existia no Supabase: ativado e permissão atualizada.");
-            } else {
-                var ins = chk(await sb
-                    .from("emails_cadastrados")
-                    .insert({ email: rawEm, papel: newRole, ativo: true })
-                    .select("*")
-                    .single());
-                S.emails.push({ id: ins.id, email: normEmail(ins.email), papel: ins.papel === "admin" ? "admin" : "usuario", ativo: ins.ativo !== false });
-                S.emails.sort(function (x, y) { return x.email.localeCompare(y.email, "pt-BR"); });
-                if ($("em_new")) $("em_new").value = "";
-            }
+            chk(await sb.from("perfis").update({ papel: "admin", ativo: true }).eq("id", acc.id));
+            acc.papel = "admin"; acc.ativo = true;
         }, true);
         return;
     }
@@ -684,11 +641,6 @@ document.addEventListener("click", async function (e) {
         if (p1 !== p2) { rm.textContent = "As senhas não conferem."; return; }
         await act(async function () {
             var up = await sb.auth.updateUser({ password: p1 });
-            var emConta = normEmail((sess && sess.user && sess.user.email) || existingSignupEmail);
-            if (emConta) {
-                var rAtv = await sb.from("emails_cadastrados").update({ ativo: true }).eq("email", emConta);
-                if (rAtv.error) throw new Error(rAtv.error.message);
-            }
             if (up.error) throw up.error;
             recoveryMode = false;
             if (window.history && history.replaceState) history.replaceState(null, "", window.location.pathname);
@@ -699,33 +651,43 @@ document.addEventListener("click", async function (e) {
     }
     else if (a === "toggrole") {
         if (role !== "admin") return;
-        var nr = el.dataset.r === "admin" ? "admin" : "usuario";
+        var ar = S.emails.find(function (x) { return x.id === v; });
+        if (!ar || v === (sess && sess.user.id)) return;
+        var nrole = ar.papel === "admin" ? "usuario" : "admin";
+        if (nrole === "admin" && ar.email === normEmail(DEFAULT_EMAIL)) { setWarn("Esta é a conta compartilhada. Não dê permissão de ADM a ela."); return; }
         await act(async function () {
-            chk(await sb.from("emails_cadastrados").update({ papel: nr }).eq("id", v));
-            var found = S.emails.find(function (x) { return x.id === v; });
-            if (found) found.papel = nr;
-        });
+            chk(await sb.from("perfis").update({ papel: nrole }).eq("id", v));
+            ar.papel = nrole;
+        }, true);
         return;
     }
     else if (a === "toggativo") {
         if (role !== "admin") return;
-        var cur = S.emails.find(function (x) { return x.id === v; });
-        if (!cur) return;
-        var nextAtivo = !cur.ativo;
+        var at = S.emails.find(function (x) { return x.id === v; });
+        if (!at || v === (sess && sess.user.id)) return;
+        var nat = !at.ativo;
         await act(async function () {
-            chk(await sb.from("emails_cadastrados").update({ ativo: nextAtivo }).eq("id", v));
-            cur.ativo = nextAtivo;
-        });
+            chk(await sb.from("perfis").update({ ativo: nat }).eq("id", v));
+            at.ativo = nat;
+        }, true);
         return;
     }
     else if (a === "delemail") {
         if (role !== "admin") return;
+        var dc = S.emails.find(function (x) { return x.id === v; });
+        if (!dc || v === (sess && sess.user.id)) return;
+        var dn = S.tickets.filter(function (t) { return t.owner === v; }).length;
+        if (dn > 0) {
+            form = null;
+            setWarn("Esta conta abriu " + dn + " chamado(s). Exclua os chamados antes (dentro de cada chamado) ou use “Inativar” para manter o histórico.");
+            render(); return;
+        }
         if (form && form.delem === v) {
             await act(async function () {
-                chk(await sb.from("emails_cadastrados").update({ ativo: false }).eq("id", v));
+                chk(await sb.rpc("admin_excluir_conta", { uid: v }));
                 S.emails = S.emails.filter(function (x) { return x.id !== v; });
                 form = null;
-            });
+            }, true);
             return;
         }
         form = { delem: v };
