@@ -2,8 +2,12 @@
 var SUPA_URL = "https://pbevykhqcruyewfovaui.supabase.co";
 var SUPA_KEY = "sb_publishable_b0NJqQAgStkEfV3nFS0hhg_o2uOCQLy";
 var BUCKET = "prints";
-var DEFAULT_EMAIL = "chamados@gmail.com";
-var DEFAULT_PASS = "123456";
+/* ===== CHAVES LIGA/DESLIGA ===== */
+var TURNSTILE_SITE_KEY = "";   // captcha Cloudflare Turnstile. Vazio = desligado.
+var DEFAULT_EMAIL = "";        // conta compartilhada (opcional). Vazio = cada pessoa usa a própria conta.
+var DEFAULT_PASS = "";
+/* ================================= */
+var captchaToken = "", cfWidget = null, news = 0, rt = null, syncTimer = null;
 var recoveryMode = false;
 var rowLimit = 10;
 var loginNote = "";
@@ -44,6 +48,7 @@ function authMsg(m) {
     if (/rate limit|too many/i.test(m)) return "Muitas tentativas. Aguarde alguns minutos e tente de novo.";
     if (/password.*(least|short|weak)/i.test(m)) return "Senha muito fraca ou curta (mínimo 6 caracteres).";
     if (/different from the old password/i.test(m)) return "A nova senha precisa ser diferente da senha antiga.";
+    if (/captcha/i.test(m)) return "Falha na verificação de segurança. Tente novamente.";
     return m;
 }
 function setWarn(m) { var w = $("warn"); w.textContent = m ? "⚠️ " + m : ""; w.hidden = !m; }
@@ -117,7 +122,7 @@ async function reload() {
     var adm = role === "admin";
     var us = adm ? await fetchAll("usuarios") : [];
     var cs = await fetchAll("chamados");
-    var ob = adm ? await fetchAll("observacoes") : [];
+    var ob = await fetchAll("observacoes");
     var an = adm ? await fetchAll("anexos") : [];
     var pl = adm ? await fetchAll("perfis") : [];
 
@@ -136,7 +141,7 @@ async function reload() {
         var t = { id: c.id, num: c.num, title: c.titulo, desc: c.descricao || "", userId: c.usuario_id, cat: c.categoria, prio: c.prioridade, status: c.status, tech: c.tecnico || "", start: Date.parse(c.inicio), end: c.termino ? Date.parse(c.termino) : null, created: Date.parse(c.criado_em), updated: Date.parse(c.atualizado_em), sNome: c.solicitante_nome || "", sPc: c.solicitante_pc || "", sDep: c.solicitante_dep || "", owner: c.aberto_por || "", notes: [], _q: [] };
         T[c.id] = t; return t;
     });
-    ob.forEach(function (o) { var t = T[o.chamado_id]; if (t) t.notes.push({ id: o.id, t: Date.parse(o.criado_em), text: o.texto, author: o.autor || "", sys: !!o.sistema, imgs: byObs[o.id] || [], files: [] }); });
+    ob.forEach(function (o) { var t = T[o.chamado_id]; if (t) t.notes.push({ id: o.id, t: Date.parse(o.criado_em), text: o.texto, author: o.autor || "", sys: !!o.sistema, pub: !!o.publica, imgs: byObs[o.id] || [], files: [] }); });
     tickets.forEach(function (t) { t.notes.sort(function (a, b) { return a.t - b.t; }); });
     S.users = us.map(function (u, idx) {
         return {
@@ -173,7 +178,7 @@ async function persist(t) {
     var q = (t._q || []).slice();
     for (var i = 0; i < q.length; i++) {
         var n = q[i];
-        var ob1 = { id: n.id, chamado_id: t.id, autor: n.author || null, texto: n.text, sistema: n.sys, criado_em: iso(n.t) };
+        var ob1 = { id: n.id, chamado_id: t.id, autor: n.author || null, texto: n.text, sistema: n.sys, publica: !!n.pub, criado_em: iso(n.t) };
         chk(await (role === "admin" ? sb.from("observacoes").upsert(ob1) : sb.from("observacoes").insert(ob1)));
         var fl = n.files || [];
         for (var j = 0; j < fl.length; j++) {
@@ -199,8 +204,8 @@ async function act(fn, rb) {
     busy = false; $("busy").hidden = true; render();
 }
 
-function log(t, text, author) {
-    var n = { id: uuid(), t: Date.now(), text: text, author: author || "", sys: !author, imgs: [], files: [] };
+function log(t, text, author, pub) {
+    var n = { id: uuid(), t: Date.now(), text: text, author: author || "", sys: !author, pub: !!pub, imgs: [], files: [] };
     t.notes.push(n); t.updated = Date.now(); (t._q = t._q || []).push(n); return n;
 }
 
@@ -233,6 +238,33 @@ async function timeChange(el) {
     }
 }
 
+/* ----- captcha (Turnstile) ----- */
+function loadTurnstile(cb) {
+    if (window.turnstile) { cb(); return; }
+    if (window._cfQ) { window._cfQ.push(cb); return; }
+    window._cfQ = [cb];
+    var s = document.createElement("script");
+    s.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"; s.async = true;
+    s.onload = function () { window._cfQ.forEach(function (fn) { fn(); }); window._cfQ = null; };
+    document.head.appendChild(s);
+}
+function mountCaptcha() {
+    captchaToken = ""; cfWidget = null;
+    if (!TURNSTILE_SITE_KEY || !$("cf")) return;
+    loadTurnstile(function () {
+        if (!$("cf")) return;
+        $("cf").innerHTML = "";
+        cfWidget = turnstile.render("#cf", {
+            sitekey: TURNSTILE_SITE_KEY,
+            callback: function (t) { captchaToken = t; },
+            "expired-callback": function () { captchaToken = ""; },
+            "error-callback": function () { captchaToken = ""; }
+        });
+    });
+}
+function capOpt() { return TURNSTILE_SITE_KEY ? { captchaToken: captchaToken } : {}; }
+function resetCaptcha() { captchaToken = ""; try { if (window.turnstile && cfWidget !== null) turnstile.reset(cfWidget); } catch (e) { } }
+
 /* ----- telas ----- */
 function updatePassBox(targetEmail) {
     var em = esc(targetEmail || (sess && sess.user && sess.user.email) || "");
@@ -262,6 +294,7 @@ function loginView() {
             + '<button class="b" data-a="open_upd_pw">Sim, atualizar senha</button> '
             + '<button class="g" data-a="cancel_upd_pw">Não</button></div>'
             : '')
+        + (TURNSTILE_SITE_KEY ? '<div id="cf" style="margin:8px 0"></div>' : '')
         + '<button class="b" data-a="' + (up ? "signup" : "login") + '">' + (up ? "Criar conta" : "Entrar") + '</button> '
         + '<button class="g" data-a="lmode" data-v="' + (up ? "in" : "up") + '">' + (up ? "Já tenho conta" : "Criar conta") + '</button></div>';
 
@@ -282,19 +315,21 @@ function recoveryView() {
 }
 function render() {
     $("nav").innerHTML = sess
-        ? (role === "admin" ? [["tickets", "Chamados"], ["users", "Usuários"], ["emails", "E-mails"]] : []).map(function (x) {
+        ? (role === "admin" ? [["tickets", "Chamados"], ["users", "Usuários"], ["emails", "E-mails"], ["reports", "Relatórios"], ["audit", "Histórico"]] : []).map(function (x) {
             return '<button data-a="tab" data-v="' + x[0] + '" class="' + (view === x[0] ? "on" : "") + '">' + x[1] + '</button>';
-        }).join("") + '<button data-a="refresh" title="Atualizar">↻</button><small>' + esc(sess.user && sess.user.email) + '</small><button data-a="logout">Sair</button>'
+        }).join("") + (role === "admin" && window.Notification && Notification.permission === "default" ? '<button data-a="notif" title="Ativar avisos de novos chamados">🔔</button>' : '') + '<button data-a="refresh" title="Atualizar">↻</button><small>' + esc(sess.user && sess.user.email) + '</small><button data-a="logout">Sair</button>'
         : "";
     if (recoveryMode) {
         $("app").innerHTML = recoveryView();
         return;
     }
-    if (!sess) { $("app").innerHTML = loginView(); return; }
+    if (!sess) { $("app").innerHTML = loginView(); mountCaptcha(); return; }
     if (!loaded) { $("app").innerHTML = '<div class="card empty">Carregando…<br><br><button class="g" data-a="refresh">Tentar novamente</button></div>'; return; }
-    if (role !== "admin") { $("app").innerHTML = portalView(); return; }
+    if (role !== "admin") { $("app").innerHTML = (sel && tk(sel)) ? portalDetail(tk(sel)) : portalView(); return; }
     if (view === "users") { $("app").innerHTML = usersView(); userRows(); }
     else if (view === "emails") $("app").innerHTML = emailsView();
+    else if (view === "reports") $("app").innerHTML = reportsView();
+    else if (view === "audit") $("app").innerHTML = auditView();
     else $("app").innerHTML = (sel && tk(sel) ? detail(tk(sel)) : listView());
     if (view === "tickets" && !(sel && tk(sel))) rows();
 }
@@ -363,8 +398,8 @@ function detail(t) {
     h += '<div><label>Status</label><select data-a="chg" data-k="status">' + opts(ST, t.status) + '</select></div><div><label>Prioridade</label><select data-a="chg" data-k="prio">' + opts(PR, t.prio) + '</select></div><div><label>Categoria</label><select data-a="chg" data-k="cat">' + opts(CAT, t.cat) + '</select></div>';
     h += '<div><label>Técnico responsável</label><input id="tec" value="' + esc(t.tech || "") + '" placeholder="Quem está atendendo"></div><div><label>Início do atendimento</label><input type="datetime-local" id="st" value="' + lv(t.start || t.created) + '"></div><div><label>Término</label><input type="datetime-local" id="en" value="' + (t.end ? lv(t.end) : "") + '"' + (CL.indexOf(t.status) < 0 ? " disabled" : "") + '></div><div><label>Tempo de atendimento</label><div style="padding:8px 0;font-weight:600">' + (t.end ? dur(t.start || t.created, t.end) : CL.indexOf(t.status) > -1 ? "término não informado" : "em andamento: " + dur(t.start || t.created, Date.now())) + '</div></div></div>';
     h += '<p style="color:var(--mut);font-size:13px;margin:0 0 8px">⏱ Para marcar como Resolvido ou Fechado é obrigatório informar a hora de início e a hora de término.</p><small style="color:var(--mut)">👤 ' + esc(u.nome) + " · 💻 " + esc(u.pc) + (u.dep ? " · 🏢 " + esc(u.dep) : "") + (u.remoto ? " · 🖥️ Remoto: " + esc(u.remoto) : "") + (u.mem || u.cpu ? " · 🖥 " + esc([u.mem, u.cpu].filter(Boolean).join(" / ")) : "") + " · aberto em " + dt(t.created) + '</small>' + (!t.userId && S.users.length ? '<div style="margin-top:10px;max-width:360px"><label>Vincular à máquina cadastrada</label><select data-a="link"><option value="">Selecione…</option>' + S.users.map(function (x) { return '<option value="' + x.id + '">' + esc(x.nome) + " — " + esc(x.pc) + '</option>'; }).join("") + '</select></div>' : "") + '</div>';
-    h += '<div class="card"><h2>Observações</h2><div class="tl">' + t.notes.slice().reverse().map(function (n) { return '<div class="nt ' + (n.sys ? "sys" : "") + '"><small>' + esc(n.author || "Sistema") + " · " + dt(n.t) + '</small><p>' + esc(n.text) + '</p>' + imgsHtml(n.imgs) + '</div>'; }).join("") + '</div>';
-    h += '<hr style="border:0;border-top:1px solid var(--bd);margin:14px 0"><div class="bar"><input id="na" style="flex:0 1 220px" placeholder="Seu nome" value="' + esc(S.author || "") + '"></div><textarea id="nt" placeholder="Escreva uma observação sobre o atendimento…"></textarea>' + attachBox() + '<div style="margin-top:8px"><button class="b" data-a="note">Adicionar observação</button></div></div>';
+    h += '<div class="card"><h2>Observações</h2><div class="tl">' + t.notes.slice().reverse().map(function (n) { return '<div class="nt ' + (n.sys ? "sys" : "") + '"><small>' + esc(n.author || "Sistema") + " · " + dt(n.t) + (n.pub ? " · 👁 visível ao solicitante" : "") + '</small><p>' + esc(n.text) + '</p>' + imgsHtml(n.imgs) + '</div>'; }).join("") + '</div>';
+    h += '<hr style="border:0;border-top:1px solid var(--bd);margin:14px 0"><div class="bar"><input id="na" style="flex:0 1 220px" placeholder="Seu nome" value="' + esc(S.author || "") + '"></div><textarea id="nt" placeholder="Escreva uma observação sobre o atendimento…"></textarea>' + attachBox() + '<label style="display:flex;gap:6px;align-items:center;margin:8px 0 0;font-size:13px;color:var(--tx)"><input type="checkbox" id="np" style="width:auto"> Mostrar esta observação ao solicitante (ele vê em “Meus chamados”)</label><div style="margin-top:8px"><button class="b" data-a="note">Adicionar observação</button></div></div>';
     return h;
 }
 function fi(l, id, v, ph) { return '<div><label>' + l + '</label><input id="' + id + '" value="' + v + '"' + (ph ? ' placeholder="' + ph + '"' : "") + '></div>'; }
@@ -481,13 +516,155 @@ function emailsView() {
 /* ----- tela do usuário comum ----- */
 function portalView() {
     var mine = S.tickets.slice().sort(function (a, b) { return b.created - a.created; });
-    return (sent ? '<div class="card" style="border-color:var(--s-resolvido)">✅ Chamado <b>' + pad(sent) + '</b> aberto! A equipe de TI vai atender em breve.</div>' : '')
+    return (sent ? '<div class="card" style="border-color:var(--s-resolvido)">✅ Chamado <b>' + pad(sent) + '</b> aberto com sucesso! Guarde esse número. A equipe de TI vai atender em breve e as respostas aparecem em “Meus chamados”, logo abaixo.</div>' : '')
         + '<div class="card"><h2>Abrir chamado</h2><div class="grid">'
         + fi("Seu nome *", "gn", "", "Seu nome") + fi("Nome do computador", "gp", "", "ex.: PC-FINANCEIRO-02 (opcional)") + fi("Departamento", "gd", "")
         + '<div><label>Categoria</label><select id="gc">' + opts(CAT) + '</select></div><div><label>Prioridade</label><select id="gpr">' + opts(PR, "Média") + '</select></div></div>'
         + '<div style="margin-bottom:10px"><label>Título *</label><input id="gt" style="width:100%;box-sizing:border-box" placeholder="Resuma o problema"></div>'
         + '<div style="margin-bottom:10px"><label>Descrição do problema</label><textarea id="gdesc"></textarea>' + attachBox() + '</div><button class="b" data-a="sendt">Abrir chamado</button></div>'
-        + '<div class="card"><h2>Meus chamados (' + mine.length + ')</h2>' + (mine.length ? mine.map(function (t) { return '<div class="row" style="cursor:default"><span class="num">' + pad(t.num) + '</span><div class="grow"><div class="t">' + esc(t.title) + '</div><small>' + dt(t.created) + '</small></div>' + pill(t.status) + '</div>'; }).join("") : '<div class="empty">Você ainda não abriu chamados.</div>') + '</div>';
+        + '<div class="card"><h2>Meus chamados (' + mine.length + ')</h2>' + (mine.length ? mine.map(function (t) { return '<div class="row" data-a="open" data-v="' + t.id + '"><span class="num">' + pad(t.num) + '</span><div class="grow"><div class="t">' + esc(t.title) + '</div><small>' + dt(t.created) + '</small></div>' + pill(t.status) + '</div>'; }).join("") : '<div class="empty">Você ainda não abriu chamados.</div>') + '</div>';
+}
+
+/* ----- avisos em tempo real e atualização automática ----- */
+function toast(msg) {
+    var t = $("toast");
+    if (!t) { t = document.createElement("div"); t.id = "toast"; document.body.appendChild(t); }
+    t.textContent = msg; t.hidden = false;
+    clearTimeout(window._tt); window._tt = setTimeout(function () { t.hidden = true; }, 9000);
+}
+function beep() {
+    try {
+        var C = window.AudioContext || window.webkitAudioContext, c = new C(), o = c.createOscillator(), g = c.createGain();
+        o.connect(g); g.connect(c.destination); o.frequency.value = 880; g.gain.value = 0.05; o.start();
+        setTimeout(function () { o.stop(); c.close(); }, 180);
+    } catch (e) { }
+}
+function userBusy() {
+    var a = document.activeElement, tag = a && a.tagName;
+    return busy || !!form || pend.length > 0 || !!closing || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+}
+async function silentReload() {
+    try { await reload(); render(); } catch (e) { if (!sess) render(); }
+}
+function syncSoon() {
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(function () {
+        if (!sess || role !== "admin") return;
+        if (busy) { syncSoon(); return; }
+        if (userBusy()) { toast("Há novidades. Clique em ↻ para atualizar a lista."); return; }
+        silentReload();
+    }, 1500);
+}
+function notifyNew(r) {
+    if (!r || (sess && r.aberto_por === sess.user.id)) return;
+    news++; document.title = "(" + news + ") Central de Chamados";
+    var msg = "Novo chamado " + pad(r.num) + ": " + (r.titulo || "") + (r.solicitante_nome ? " — " + r.solicitante_nome : "");
+    toast("🆕 " + msg); beep();
+    try { if (window.Notification && Notification.permission === "granted") new Notification(msg); } catch (e) { }
+}
+function startRealtime() {
+    if (role !== "admin" || rt) return;
+    rt = sb.channel("chamados-rt")
+        .on("postgres_changes", { event: "*", schema: "public", table: "chamados" }, function (p) { if (p.eventType === "INSERT") notifyNew(p.new); syncSoon(); })
+        .on("postgres_changes", { event: "INSERT", schema: "public", table: "observacoes" }, function () { syncSoon(); })
+        .subscribe();
+}
+function stopRealtime() { if (rt) { try { sb.removeChannel(rt); } catch (e) { } rt = null; } }
+window.addEventListener("focus", function () { news = 0; document.title = "Central de Chamados"; });
+setInterval(function () { if (sess && role === "admin" && loaded && !busy && !userBusy()) silentReload(); }, 60000);
+
+/* ----- relatórios e exportação ----- */
+function inPeriod(t) {
+    var from = f.rf ? Date.parse(f.rf + "T00:00:00") : 0, to = f.rt ? Date.parse(f.rt + "T23:59:59") : Infinity;
+    return t.created >= from && t.created <= to;
+}
+function depOf(t) { var u = user(t.userId); return (u && u.dep) || t.sDep || "(sem departamento)"; }
+function whoOf(t) { var u = user(t.userId); return u ? u.nome : (t.sNome || "(sem nome)"); }
+function countBy(list, fn) {
+    var o = {}; list.forEach(function (t) { var k = fn(t) || "(vazio)"; o[k] = (o[k] || 0) + 1; });
+    return Object.keys(o).map(function (k) { return [k, o[k]]; }).sort(function (a, b) { return b[1] - a[1]; });
+}
+function barCard(title, rows) {
+    var max = rows.reduce(function (m, r) { return Math.max(m, r[1]); }, 1);
+    return '<div class="card"><h2>' + title + '</h2>' + (rows.length ? rows.map(function (r) {
+        return '<div class="bar-row"><span class="bar-l" title="' + esc(r[0]) + '">' + esc(r[0]) + '</span><span class="bar-t"><i style="width:' + Math.round(r[1] / max * 100) + '%"></i></span><b>' + r[1] + '</b></div>';
+    }).join("") : '<div class="empty">Sem dados no período.</div>') + '</div>';
+}
+function reportsView() {
+    var list = S.tickets.filter(inPeriod);
+    var closed = list.filter(function (t) { return CL.indexOf(t.status) > -1; });
+    var timed = list.filter(function (t) { return t.end; });
+    var avg = timed.length ? timed.reduce(function (s, t) { return s + (t.end - (t.start || t.created)); }, 0) / timed.length : 0;
+    var urg = list.filter(function (t) { return t.prio === "Urgente" && CL.indexOf(t.status) < 0; }).length;
+    var byMonth = countBy(list, function (t) { var d = new Date(t.created); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"); }).sort(function (a, b) { return a[0] < b[0] ? 1 : -1; });
+    var stat = function (n, l) { return '<div class="stat"><b>' + n + '</b><span>' + l + '</span></div>'; };
+    return '<div class="card"><h2>Relatórios</h2><div class="bar" style="align-items:flex-end">'
+        + '<div><label>De</label><input type="date" id="rp_from" value="' + esc(f.rf || "") + '"></div>'
+        + '<div><label>Até</label><input type="date" id="rp_to" value="' + esc(f.rt || "") + '"></div>'
+        + '<button class="g" data-a="rp_clear">Limpar período</button>'
+        + '<button class="b" data-a="export_csv">Exportar CSV (Excel)</button>'
+        + '<button class="g" data-a="export_json">Backup completo (JSON)</button></div>'
+        + '<small style="color:var(--mut)">O backup JSON inclui chamados, observações e máquinas (sem senhas e sem prints).</small></div>'
+        + '<div class="stats">' + stat(list.length, "chamados no período") + stat(list.length - closed.length, "em aberto") + stat(closed.length, "encerrados")
+        + stat(timed.length ? dur(0, avg) : "—", "tempo médio de atendimento") + stat(urg, "urgentes em aberto") + '</div>'
+        + barCard("Por categoria", countBy(list, function (t) { return t.cat; }))
+        + barCard("Por departamento", countBy(list, depOf))
+        + barCard("Por prioridade", countBy(list, function (t) { return t.prio; }))
+        + barCard("Por técnico", countBy(list, function (t) { return t.tech || "(sem técnico)"; }))
+        + barCard("Por mês", byMonth);
+}
+function csvCell(v) {
+    v = String(v == null ? "" : v);
+    if (/^[=+\-@\t\r]/.test(v)) v = "'" + v;
+    return /[";\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+}
+function download(name, text, type) {
+    var b = new Blob([text], { type: type }), a = document.createElement("a");
+    a.href = URL.createObjectURL(b); a.download = name; document.body.appendChild(a); a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+function exportCsv() {
+    var lines = [["Número", "Abertura", "Título", "Status", "Prioridade", "Categoria", "Solicitante", "Computador", "Departamento", "Técnico", "Início", "Término", "Duração (min)"].join(";")];
+    S.tickets.filter(inPeriod).sort(function (a, b) { return a.num - b.num; }).forEach(function (t) {
+        var u = user(t.userId);
+        lines.push([t.num, dt(t.created), t.title, t.status, t.prio, t.cat, whoOf(t), (u && u.pc) || t.sPc, depOf(t), t.tech, dt(t.start || t.created), t.end ? dt(t.end) : "", t.end ? Math.round((t.end - (t.start || t.created)) / 60000) : ""].map(csvCell).join(";"));
+    });
+    download("chamados.csv", "\ufeff" + lines.join("\r\n"), "text/csv;charset=utf-8");
+}
+function exportJson() {
+    var data = {
+        gerado_em: new Date().toISOString(),
+        usuarios: S.users.map(function (u) { return { id: u.id, nome: u.nome, pc: u.pc, login: u.login, memoria: u.mem, processador: u.cpu, departamento: u.dep, acesso_remoto: u.remoto }; }),
+        chamados: S.tickets.map(function (t) {
+            return {
+                id: t.id, num: t.num, titulo: t.title, descricao: t.desc, status: t.status, prioridade: t.prio, categoria: t.cat, tecnico: t.tech,
+                solicitante: whoOf(t), computador: t.sPc, departamento: depOf(t), inicio: iso(t.start || t.created), termino: t.end ? iso(t.end) : null, criado_em: iso(t.created),
+                observacoes: t.notes.map(function (n) { return { quando: iso(n.t), autor: n.author, texto: n.text, sistema: n.sys, visivel_ao_solicitante: !!n.pub }; })
+            };
+        })
+    };
+    download("backup-chamados-" + new Date().toISOString().slice(0, 10) + ".json", JSON.stringify(data, null, 2), "application/json");
+}
+
+/* ----- histórico de ações ----- */
+var AUD = { permissao: "Permissão alterada", inativar_conta: "Conta inativada", reativar_conta: "Conta reativada", excluir_conta: "Conta excluída", excluir_chamado: "Chamado excluído", excluir_maquina: "Máquina excluída", ver_senha: "Senha de máquina visualizada" };
+async function loadAudit() { S.audit = chk(await sb.from("auditoria").select("*").order("criado_em", { ascending: false }).limit(300)) || []; }
+function auditView() {
+    var rows = (S.audit || []).map(function (a) {
+        return '<div class="row" style="cursor:default"><div class="grow"><div class="t">' + esc(AUD[a.acao] || a.acao) + (a.alvo ? " · " + esc(a.alvo) : "") + '</div><small>' + esc(a.ator_email || "sistema") + " · " + dt(Date.parse(a.criado_em)) + (a.detalhe ? " · " + esc(a.detalhe) : "") + '</small></div></div>';
+    }).join("");
+    return '<div class="card"><h2>Histórico de ações (últimas 300)</h2>' + (rows || '<div class="empty">Nenhuma ação registrada ainda.</div>') + '</div>';
+}
+
+function portalDetail(t) {
+    var pubs = (t.notes || []).filter(function (n) { return n.pub; });
+    return '<button class="g" data-a="back">← Voltar</button>'
+        + '<div class="card" style="margin-top:12px"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span class="num">' + pad(t.num) + '</span><h2 style="margin:0;flex:1">' + esc(t.title) + '</h2>' + pill(t.status) + '</div>'
+        + '<p style="white-space:pre-wrap">' + esc(t.desc || "Sem descrição.") + '</p>'
+        + '<small style="color:var(--mut)">Aberto em ' + dt(t.created) + (t.end ? " · encerrado em " + dt(t.end) : "") + '</small></div>'
+        + '<div class="card"><h2>Respostas da equipe</h2>' + (pubs.length
+            ? '<div class="tl">' + pubs.slice().reverse().map(function (n) { return '<div class="nt"><small>' + esc(n.author || "Equipe de TI") + " · " + dt(n.t) + '</small><p>' + esc(n.text) + '</p></div>'; }).join("") + '</div>'
+            : '<div class="empty">Ainda sem respostas. A equipe de TI vai atualizar aqui.</div>') + '</div>';
 }
 
 /* ----- eventos ----- */
@@ -501,11 +678,14 @@ document.addEventListener("click", async function (e) {
         loginNote = ""; $("lerr").textContent = "";
         var em = normEmail($("le").value), pw = $("lp").value;
         if (!em || !pw) { $("lerr").textContent = "Informe e-mail e senha."; return; }
-        var lr = await sb.auth.signInWithPassword({ email: em, password: pw });
+        if (TURNSTILE_SITE_KEY && !captchaToken) { $("lerr").textContent = "Confirme a verificação de segurança."; return; }
+        var lr = await sb.auth.signInWithPassword({ email: em, password: pw, options: capOpt() });
+        resetCaptcha();
         if (lr.error) $("lerr").textContent = authMsg(lr.error.message);
         return;
     }
     if (a === "logout") {
+        stopRealtime();
         try { await sb.auth.signOut({ scope: "local" }); } catch (err) { }
         sess = null; booted = false; loaded = false; S.users = []; S.tickets = []; S.emails = []; sel = null; form = null; uPrintData = ""; setWarn("");
         render();
@@ -538,7 +718,9 @@ document.addEventListener("click", async function (e) {
         if (!sn || !se || !sp) { er.textContent = "Preencha nome, e-mail e senha."; return; }
         if (sp.length < 6) { er.textContent = "A senha precisa ter pelo menos 6 caracteres."; return; }
         if (sp !== sp2) { er.textContent = "As senhas não conferem."; return; }
-        var sr = await sb.auth.signUp({ email: se, password: sp, options: { data: { nome: sn } } });
+        if (TURNSTILE_SITE_KEY && !captchaToken) { er.textContent = "Confirme a verificação de segurança."; return; }
+        var sr = await sb.auth.signUp({ email: se, password: sp, options: Object.assign({ data: { nome: sn } }, capOpt()) });
+        resetCaptcha();
         if (sr.error) {
             if (/already registered|already been registered|user already exists/i.test(sr.error.message || "")) {
                 existingSignupEmail = se;
@@ -565,13 +747,14 @@ document.addEventListener("click", async function (e) {
         if (oldPw === newPw) { msg.textContent = "A nova senha deve ser diferente da senha antiga."; return; }
         var targetEmail = normEmail(el.dataset.em || (sess && sess.user && sess.user.email) || ($("le") && $("le").value) || existingSignupEmail);
         if (!targetEmail) { msg.textContent = "Informe o e-mail da conta."; return; }
+        if (TURNSTILE_SITE_KEY && !(sess && normEmail(sess.user && sess.user.email) === targetEmail) && !captchaToken) { msg.textContent = "Confirme a verificação de segurança."; return; }
 
         await act(async function () {
             if (!sess || normEmail(sess.user && sess.user.email) !== targetEmail) {
-                var reauth = await sb.auth.signInWithPassword({ email: targetEmail, password: oldPw });
+                var reauth = await sb.auth.signInWithPassword({ email: targetEmail, password: oldPw, options: capOpt() });
                 if (reauth.error) throw new Error(authMsg(reauth.error.message) || "Senha antiga incorreta.");
             } else {
-                var checkOld = await sb.auth.signInWithPassword({ email: targetEmail, password: oldPw });
+                var checkOld = await sb.auth.signInWithPassword({ email: targetEmail, password: oldPw, options: capOpt() });
                 if (checkOld.error) throw new Error("Senha antiga incorreta.");
             }
             var up = await sb.auth.updateUser({ password: newPw });
@@ -593,14 +776,20 @@ document.addEventListener("click", async function (e) {
     if (a === "recpw") {
         var recEm = normEmail(el.dataset.em || existingSignupEmail || (sess && sess.user && sess.user.email) || ($("le") && $("le").value));
         if (!recEm) { setWarn("Informe o e-mail para enviar a recuperação de senha."); return; }
+        if (TURNSTILE_SITE_KEY && !captchaToken) { setWarn("Confirme a verificação de segurança."); return; }
         await act(async function () {
-            var res = await sb.auth.resetPasswordForEmail(recEm, { redirectTo: window.location.origin });
+            var res = await sb.auth.resetPasswordForEmail(recEm, { redirectTo: window.location.origin, captchaToken: captchaToken || undefined });
+            resetCaptcha();
             if (res.error) throw res.error;
             setWarn("E-mail de recuperação enviado para " + recEm + ".");
         });
         return;
     }
     if (a === "refresh") { await act(reload); return; }
+    if (a === "notif") { try { await Notification.requestPermission(); } catch (err) { } render(); return; }
+    if (a === "export_csv") { exportCsv(); return; }
+    if (a === "export_json") { exportJson(); return; }
+    if (a === "rp_clear") { f.rf = ""; f.rt = ""; render(); return; }
     if (a === "rmimg") { pend.splice(+v, 1); pvRender(); return; }
     if (a === "rmuprint") {
         if (form && form.u) form.clearPrint = true;
@@ -665,10 +854,10 @@ document.addEventListener("click", async function (e) {
     if (a === "note") {
         var tx = $("nt").value.trim(), au = $("na").value.trim();
         if (!tx || !au) { (tx ? $("na") : $("nt")).focus(); return; }
-        var imgs2 = pend.slice(), t3 = tk(sel);
+        var imgs2 = pend.slice(), t3 = tk(sel), pubN = !!($("np") && $("np").checked);
         await act(async function () {
             S.author = au; try { localStorage.setItem("chamados_autor", au); } catch (e) { }
-            var n = log(t3, tx, au);
+            var n = log(t3, tx, au, pubN);
             if (imgs2.length) { n.files = imgs2; n.imgs = imgs2; }
             pend = []; await persist(t3);
         }, true);
@@ -746,7 +935,9 @@ document.addEventListener("click", async function (e) {
         if (role !== "admin") { setWarn("Apenas administradores podem excluir usuários."); return; }
         if (form && form.del === v) {
             await act(async function () {
+                var duPrint = (user(v) || {}).printCaminho;
                 chk(await sb.from("usuarios").delete().eq("id", v));
+                try { if (duPrint) await sb.storage.from(BUCKET).remove([duPrint]); } catch (e) { }
                 S.users = S.users.filter(function (u) { return u.id !== v; });
                 S.tickets.forEach(function (t) {
                     if (t.userId === v) t.userId = null;
@@ -764,6 +955,10 @@ document.addEventListener("click", async function (e) {
         if (form && form.deltk === v) {
             await act(async function () {
                 chk(await sb.from("chamados").delete().eq("id", v));
+                try {
+                    var lf = await sb.storage.from(BUCKET).list(v, { limit: 1000 });
+                    if (lf.data && lf.data.length) await sb.storage.from(BUCKET).remove(lf.data.map(function (x) { return v + "/" + x.name; }));
+                } catch (e) { }
                 S.tickets = S.tickets.filter(function (item) { return item.id !== v; });
                 if (sel === v) sel = null;
                 form = null;
@@ -845,7 +1040,7 @@ document.addEventListener("click", async function (e) {
         }
         form = { delem: v };
     }
-    else if (a === "tab") { view = v; sel = null; form = null; rowLimit = 10; }
+    else if (a === "tab") { view = v; sel = null; form = null; rowLimit = 10; if (v === "audit") { await act(loadAudit); return; } }
     else if (a === "newt") { form = "t"; }
     else if (a === "cancel") { form = null; }
     else if (a === "fst") { f.st = v; rowLimit = 10; }
@@ -875,6 +1070,7 @@ document.addEventListener("change", async function (e) {
         var tl = tk(sel), mu = user(el.value); if (!tl || !mu) return;
         await act(async function () { log(tl, "Vinculado à máquina cadastrada: " + mu.nome + " (" + mu.pc + ")."); tl.userId = mu.id; await persist(tl); }, true);
     }
+    else if (el.id === "rp_from" || el.id === "rp_to") { if (el.id === "rp_from") f.rf = el.value; else f.rt = el.value; render(); }
     else if (el.id === "fi") { Array.prototype.forEach.call(el.files, addImg); el.value = ""; }
     else if (el.id === "ufi") { if (el.files && el.files[0]) handleUserPrintFile(el.files[0]); el.value = ""; }
     else if (el.id === "st" || el.id === "en") { await timeChange(el); }
@@ -914,7 +1110,7 @@ document.addEventListener("paste", function (e) {
 });
 
 /* ----- inicialização e login ----- */
-function boot() { booted = true; var m = sess && sess.user && sess.user.user_metadata; if (!S.author && m && m.nome) S.author = m.nome; act(reload); }
+function boot() { booted = true; var m = sess && sess.user && sess.user.user_metadata; if (!S.author && m && m.nome) S.author = m.nome; act(reload).then(function () { if (role === "admin") startRealtime(); }); }
 sb.auth.onAuthStateChange(function (ev, s) {
     if (ev === "PASSWORD_RECOVERY") {
         sess = s;
@@ -923,6 +1119,7 @@ sb.auth.onAuthStateChange(function (ev, s) {
         return;
     }
     if (ev === "SIGNED_OUT") {
+        stopRealtime();
         sess = null; booted = false; loaded = false; recoveryMode = false;
         S.users = []; S.tickets = []; S.emails = []; sel = null; form = null; uPrintData = ""; setWarn(""); render();
     }
