@@ -345,6 +345,7 @@ function render() {
             return '<button data-a="tab" data-v="' + x[0] + '" class="' + (view === x[0] ? "on" : "") + '">' + x[1] + '</button>';
         }).join("") + (role === "admin" && window.Notification && Notification.permission === "default" ? '<button data-a="notif" title="Ativar avisos de novos chamados">🔔</button>' : '') + '<button data-a="refresh" title="Atualizar">↻</button><small>' + esc(sess.user && sess.user.email) + '</small><button data-a="logout">Sair</button>'
         : "";
+    updateNavArrows();
     if (recoveryMode) {
         $("app").innerHTML = recoveryView();
         return;
@@ -1293,4 +1294,21 @@ sb.auth.getSession().then(function (r) {
     sess = r.data && r.data.session;
     if (sess && !booted) boot(); else render();
 });
+/* ----- setas de rolagem horizontal do menu ----- */
+function updateNavArrows() {
+    var nav = $("nav"), prev = $("navPrev"), next = $("navNext");
+    if (!nav || !prev || !next) return;
+    var overflow = nav.scrollWidth > nav.clientWidth + 2;
+    prev.classList.toggle("show", overflow && nav.scrollLeft > 2);
+    next.classList.toggle("show", overflow && nav.scrollLeft + nav.clientWidth < nav.scrollWidth - 2);
+}
+
+(function bindNavScroll() {
+    var nav = $("nav"), prev = $("navPrev"), next = $("navNext");
+    if (prev) prev.addEventListener("click", function () { nav.scrollBy({ left: -180, behavior: "smooth" }); });
+    if (next) next.addEventListener("click", function () { nav.scrollBy({ left: 180, behavior: "smooth" }); });
+    if (nav) nav.addEventListener("scroll", updateNavArrows);
+    window.addEventListener("resize", updateNavArrows);
+})();
+
 render();

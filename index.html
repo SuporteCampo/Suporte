@@ -11,7 +11,11 @@
 <body>
   <header>
     <b>🎫 Central de Chamados</b>
-    <nav id="nav"></nav>
+    <div class="nav-wrap">
+      <button type="button" class="nav-arrow" id="navPrev" aria-label="Rolar menu para a esquerda">‹</button>
+      <nav id="nav"></nav>
+      <button type="button" class="nav-arrow" id="navNext" aria-label="Rolar menu para a direita">›</button>
+    </div>
     <span id="busy" hidden>Salvando…</span>
   </header>
 
