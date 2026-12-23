@@ -157,6 +157,7 @@ async function reload() {
             senha: "",
             senha_id: u.senha_id || null,
             hasVault: !!u.senha_id,
+            email: u.email_usuario || "", email_senha_id: u.email_senha_id || null, emailHasVault: !!u.email_senha_id, emailSenha: "",
             mem: u.memoria || "",
             cpu: u.processador || "",
             dep: u.departamento || "",
@@ -404,7 +405,7 @@ function detail(t) {
     h += '<p style="white-space:pre-wrap">' + esc(t.desc || "Sem descrição.") + '</p><div class="grid">';
     h += '<div><label>Status</label><select data-a="chg" data-k="status">' + opts(ST, t.status) + '</select></div><div><label>Prioridade</label><select data-a="chg" data-k="prio">' + opts(PR, t.prio) + '</select></div><div><label>Categoria</label><select data-a="chg" data-k="cat">' + opts(CAT, t.cat) + '</select></div>';
     h += '<div><label>Técnico responsável</label><input id="tec" value="' + esc(t.tech || "") + '" placeholder="Quem está atendendo"></div><div><label>Início do atendimento</label><input type="datetime-local" id="st" value="' + lv(t.start || t.created) + '"></div><div><label>Término</label><input type="datetime-local" id="en" value="' + (t.end ? lv(t.end) : "") + '"' + (CL.indexOf(t.status) < 0 ? " disabled" : "") + '></div><div><label>Tempo de atendimento</label><div style="padding:8px 0;font-weight:600">' + (t.end ? dur(t.start || t.created, t.end) : CL.indexOf(t.status) > -1 ? "término não informado" : "em andamento: " + dur(t.start || t.created, Date.now())) + '</div></div></div>';
-    h += '<p style="color:var(--mut);font-size:13px;margin:0 0 8px">⏱ Para marcar como Resolvido ou Fechado é obrigatório informar a hora de início e a hora de término.</p><small style="color:var(--mut)">👤 ' + esc(u.nome) + " · 💻 " + esc(u.pc) + (u.dep ? " · 🏢 " + esc(u.dep) : "") + (u.remoto ? " · 🖥️ Remoto: " + esc(u.remoto) : "") + (u.mem || u.cpu ? " · 🖥 " + esc([u.mem, u.cpu].filter(Boolean).join(" / ")) : "") + " · aberto em " + dt(t.created) + (t.ipOrigem ? " · IP: " + esc(t.ipOrigem) : "") + (t.disp ? " · dispositivo " + esc(t.disp.slice(0, 8)) : "") + '</small>' + (!t.userId && S.users.length ? '<div style="margin-top:10px;max-width:360px"><label>Vincular à máquina cadastrada</label><select data-a="link"><option value="">Selecione…</option>' + S.users.map(function (x) { return '<option value="' + x.id + '">' + esc(x.nome) + " — " + esc(x.pc) + '</option>'; }).join("") + '</select></div>' : "") + '</div>';
+    h += '<p style="color:var(--mut);font-size:13px;margin:0 0 8px">⏱ Para marcar como Resolvido ou Fechado é obrigatório informar a hora de início e a hora de término.</p><small style="color:var(--mut)">👤 ' + esc(u.nome) + " · 💻 " + esc(u.pc) + (u.dep ? " · 🏢 " + esc(u.dep) : "") + (u.email ? " · ✉️ " + esc(u.email) : "") + (u.remoto ? " · 🖥️ Remoto: " + esc(u.remoto) : "") + (u.mem || u.cpu ? " · 🖥 " + esc([u.mem, u.cpu].filter(Boolean).join(" / ")) : "") + " · aberto em " + dt(t.created) + (t.ipOrigem ? " · IP: " + esc(t.ipOrigem) : "") + (t.disp ? " · dispositivo " + esc(t.disp.slice(0, 8)) : "") + '</small>' + (!t.userId && S.users.length ? '<div style="margin-top:10px;max-width:360px"><label>Vincular à máquina cadastrada</label><select data-a="link"><option value="">Selecione…</option>' + S.users.map(function (x) { return '<option value="' + x.id + '">' + esc(x.nome) + " — " + esc(x.pc) + '</option>'; }).join("") + '</select></div>' : "") + '</div>';
     h += '<div class="card"><h2>Observações</h2><div class="tl">' + t.notes.slice().reverse().map(function (n) { return '<div class="nt ' + (n.sys ? "sys" : "") + '"><small>' + esc(n.author || "Sistema") + " · " + dt(n.t) + (n.pub ? " · 👁 visível ao solicitante" : "") + '</small><p>' + esc(n.text) + '</p>' + imgsHtml(n.imgs) + '</div>'; }).join("") + '</div>';
     h += '<hr style="border:0;border-top:1px solid var(--bd);margin:14px 0"><div class="bar"><input id="na" style="flex:0 1 220px" placeholder="Seu nome" value="' + esc(S.author || "") + '"></div><textarea id="nt" placeholder="Escreva uma observação sobre o atendimento…"></textarea>' + attachBox() + '<label style="display:flex;gap:6px;align-items:center;margin:8px 0 0;font-size:13px;color:var(--tx)"><input type="checkbox" id="np" style="width:auto"> Mostrar esta observação ao solicitante (ele vê em “Meus chamados”)</label><div style="margin-top:8px"><button class="b" data-a="note">Adicionar observação</button></div></div>';
     return h;
@@ -417,7 +418,7 @@ function getFilteredUsers() {
     var terms = normBusca(uf.q).trim().split(/\s+/).filter(Boolean);
     var list = S.users.filter(function (u) {
         if (!terms.length) return true;
-        var hay = normBusca((u.nome || "") + " " + (u.pc || "") + " " + (u.login || ""));
+        var hay = normBusca((u.nome || "") + " " + (u.pc || "") + " " + (u.login || "") + " " + (u.email || ""));
         return terms.every(function (w) { return hay.indexOf(w) > -1; });
     });
     return list.sort(function (a, b) {
@@ -454,6 +455,7 @@ function userRows() {
         return '<div class="row" style="cursor:default"><div class="grow"><div class="t">' + esc(u.nome) + (u.dep ? " · " + esc(u.dep) : "") + '</div>'
             + '<small>💻 ' + esc(u.pc) + (u.login ? " · login: " + esc(u.login) : "")
             + (canShowPw ? ' · 🔑 <span id="pw-' + u.id + '" data-on="' + pwOnAttr + '">' + esc(pwText) + '</span> <button class="g" style="padding:1px 8px;font-size:12px" data-a="pw" data-v="' + u.id + '">' + pwBtnLabel + '</button>' : "") + '</small>'
+            + (u.email || u.emailHasVault ? '<small>✉️ ' + esc(u.email || "(sem endereço)") + (u.emailHasVault ? ' · 🔑 <span id="pwe-' + u.id + '">' + (u._pweOpen ? esc(u.emailSenha || "(vazia)") : "••••••") + '</span> <button class="g" style="padding:1px 8px;font-size:12px" data-a="pwe" data-v="' + u.id + '">' + (u._pweOpen ? "ocultar" : "mostrar") + '</button>' : "") + '</small>' : "")
             + '<small>' + extra + '</small>'
             + imgHtml
             + '</div>'
@@ -481,6 +483,9 @@ function usersView() {
         + fi("Processador", "uc", g("cpu"), "ex.: Intel Core i5-10400")
         + fi("Quem usa *", "un", g("nome"), "ex.: Maria")
         + fi("Departamento", "ud", g("dep"), "ex.: Financeiro")
+        + fi("E-mail do usuário", "uem", g("email"), "ex.: maria@empresa.com")
+        + '<div><label>Senha do e-mail' + (e && e.emailHasVault ? ' (em branco = manter a atual)' : ' (opcional)') + '</label><div style="display:flex;gap:6px"><input id="ues" type="password" autocomplete="new-password" value="" style="flex:1"><button type="button" class="g" data-a="tgle">mostrar</button></div>'
+        + (e && e.emailHasVault ? '<label style="display:flex;gap:6px;align-items:center;margin-top:6px;font-size:13px;color:var(--tx)"><input type="checkbox" id="uesd" style="width:auto"> Remover a senha do e-mail salva</label>' : '') + '</div>'
         + fi("Acesso remoto", "ur", g("remoto"), "ex.: AnyDesk 123 456 789")
         + '<div style="grid-column:1/-1"><label>Print / Foto da máquina ou tela</label>'
         + '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">'
@@ -494,7 +499,7 @@ function usersView() {
         + '</div><button class="b" data-a="saveu">' + (e ? "Salvar alterações" : "Cadastrar") + '</button>' + (e ? ' <button class="g" data-a="cancel">Cancelar</button>' : "") + '</div>';
     h += '<div class="card"><h2 id="ucnt">Usuários (' + S.users.length + ')</h2>'
         + '<div class="bar" style="gap:8px;flex-wrap:wrap;margin-bottom:12px">'
-        + '<input id="uq" placeholder="Buscar por nome de usuário, computador ou quem usa…" value="' + esc(uf.q) + '" style="flex:1;min-width:220px">'
+        + '<input id="uq" placeholder="Buscar por nome de usuário, computador, quem usa ou e-mail…" value="' + esc(uf.q) + '" style="flex:1;min-width:220px">'
         + '<select id="usort" style="min-width:230px">' + sortOpts + '</select>'
         + '</div><div id="uro" class="wrap"></div></div>';
     return h;
@@ -657,7 +662,7 @@ function exportCsv() {
 function exportJson() {
     var data = {
         gerado_em: new Date().toISOString(),
-        usuarios: S.users.map(function (u) { return { id: u.id, nome: u.nome, pc: u.pc, login: u.login, memoria: u.mem, processador: u.cpu, departamento: u.dep, acesso_remoto: u.remoto }; }),
+        usuarios: S.users.map(function (u) { return { id: u.id, nome: u.nome, pc: u.pc, login: u.login, memoria: u.mem, processador: u.cpu, departamento: u.dep, acesso_remoto: u.remoto, email: u.email }; }),
         chamados: S.tickets.map(function (t) {
             return {
                 id: t.id, num: t.num, titulo: t.title, descricao: t.desc, status: t.status, prioridade: t.prio, categoria: t.cat, tecnico: t.tech,
@@ -670,7 +675,7 @@ function exportJson() {
 }
 
 /* ----- histórico de ações ----- */
-var AUD = { permissao: "Permissão alterada", inativar_conta: "Conta inativada", reativar_conta: "Conta reativada", excluir_conta: "Conta excluída", excluir_chamado: "Chamado excluído", excluir_maquina: "Máquina excluída", ver_senha: "Senha de máquina visualizada" };
+var AUD = { permissao: "Permissão alterada", inativar_conta: "Conta inativada", reativar_conta: "Conta reativada", excluir_conta: "Conta excluída", excluir_chamado: "Chamado excluído", excluir_maquina: "Máquina excluída", ver_senha: "Senha de máquina visualizada", ver_senha_email: "Senha de e-mail visualizada" };
 async function loadAudit() { S.audit = chk(await sb.from("auditoria").select("*").order("criado_em", { ascending: false }).limit(300)) || []; }
 function auditView() {
     var rows = (S.audit || []).map(function (a) {
@@ -843,6 +848,21 @@ document.addEventListener("click", async function (e) {
         }
         return;
     }
+    if (a === "tgle") { var inpE = $("ues"); inpE.type = inpE.type === "password" ? "text" : "password"; el.textContent = inpE.type === "password" ? "mostrar" : "ocultar"; return; }
+    if (a === "pwe") {
+        var ue = user(v);
+        if (!ue) return;
+        if (ue._pweOpen) { ue._pweOpen = false; ue.emailSenha = ""; render(); return; }
+        if (ue.emailHasVault) {
+            await act(async function () {
+                var rE = await sb.rpc("ver_senha_email", { p_id: v });
+                var valE = chk(rE);
+                ue.emailSenha = valE == null ? "" : String(valE);
+                ue._pweOpen = true;
+            });
+        }
+        return;
+    }
     if (a === "now") { $("ce").value = lv(Date.now()); return; }
     if (a === "doclose") { await doClose(); return; }
     if (a === "cancelclose") { closing = null; render(); return; }
@@ -891,6 +911,8 @@ document.addEventListener("click", async function (e) {
         var nm = $("un").value.trim(), pc = $("up").value.trim();
         if (!nm || !pc) { (pc ? $("un") : $("up")).focus(); setWarn("Preencha 'Nome do computador' e 'Quem usa'."); return; }
         var rawSenha = $("us").value;
+        var rawEmailSenha = $("ues") ? $("ues").value : "", rmEmailPw = !!($("uesd") && $("uesd").checked), emailVal = $("uem") ? $("uem").value.trim() : "";
+        if (emailVal && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailVal)) { setWarn("E-mail inválido. Confira o endereço."); $("uem").focus(); return; }
         var d = {
             nome: nm,
             pc: pc,
@@ -899,7 +921,8 @@ document.addEventListener("click", async function (e) {
             mem: $("um").value.trim(),
             cpu: $("uc").value.trim(),
             dep: $("ud").value.trim(),
-            remoto: $("ur").value.trim()
+            remoto: $("ur").value.trim(),
+            email: emailVal
         };
         var editing = form && form.u ? user(form.u) : null;
         var clearPrint = !!(form && form.clearPrint);
@@ -928,8 +951,9 @@ document.addEventListener("click", async function (e) {
                 processador: d.cpu || null,
                 departamento: d.dep || null,
                 acesso_remoto: d.remoto || null,
+                email_usuario: d.email || null,
                 print_caminho: printCaminho
-            }).select("ordem_cadastro, senha_id").single());
+            }).select("ordem_cadastro, senha_id, email_senha_id").single());
 
             d.ordem = savedRow && savedRow.ordem_cadastro != null
                 ? Number(savedRow.ordem_cadastro)
@@ -942,6 +966,15 @@ document.addEventListener("click", async function (e) {
             }
             d.senha_id = sid || null;
             d.hasVault = !!d.senha_id;
+            var esid = savedRow && savedRow.email_senha_id ? savedRow.email_senha_id : (editing ? editing.email_senha_id : null);
+            if (rmEmailPw) {
+                chk(await sb.rpc("salvar_senha_email", { p_id: id, p_senha: "" }));
+                esid = null;
+            } else if (rawEmailSenha) {
+                var rpcE = chk(await sb.rpc("salvar_senha_email", { p_id: id, p_senha: rawEmailSenha }));
+                if (typeof rpcE === "string" && rpcE) esid = rpcE;
+            }
+            d.email_senha_id = esid || null; d.emailHasVault = !!d.email_senha_id; d.emailSenha = ""; d._pweOpen = false;
             d.senha = rawSenha || (editing ? editing.senha : "");
             d.printCaminho = printCaminho || "";
             d.printUrl = printUrl;
