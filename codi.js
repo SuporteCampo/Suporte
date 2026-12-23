@@ -23,6 +23,7 @@ var ST = ["Aberto", "Em andamento", "Aguardando", "Resolvido", "Fechado"], PR = 
 var S = { users: [], tickets: [], emails: [], author: "" }, view = "tickets", sel = null, form = null, f = { q: "", st: "" }, uf = { q: "", sort: "nome_asc" };
 var existingSignupEmail = "", askUpdatePass = false, showUpdatePassForm = false;
 var uPrintData = "";
+var localValidatedAt = 0;
 try { S.author = localStorage.getItem("chamados_autor") || ""; } catch (e) { }
 
 var sk = function (s) { return "s-" + s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s.*/, ""); };
@@ -333,7 +334,11 @@ function render() {
     }
     if (!sess) { $("app").innerHTML = loginView(); mountCaptcha(); return; }
     if (!loaded) { $("app").innerHTML = '<div class="card empty">Carregando…<br><br><button class="g" data-a="refresh">Tentar novamente</button></div>'; return; }
-    if (role !== "admin") { $("app").innerHTML = (sel && tk(sel)) ? portalDetail(tk(sel)) : portalView(); return; }
+    if (role !== "admin") {
+        $("app").innerHTML = (sel && tk(sel)) ? portalDetail(tk(sel)) : portalView();
+        if (isShared() && !(sel && tk(sel))) scheduleLocalValidation(false);
+        return;
+    }
     if (view === "users") { $("app").innerHTML = usersView(); userRows(); }
     else if (view === "emails") $("app").innerHTML = emailsView();
     else if (view === "reports") $("app").innerHTML = reportsView();
@@ -528,10 +533,89 @@ function emailsView() {
 /* ----- tela do usuário comum ----- */
 function isShared() { return !!DEFAULT_EMAIL && !!sess && normEmail(sess.user && sess.user.email) === normEmail(DEFAULT_EMAIL); }
 function localList() { try { return JSON.parse(localStorage.getItem("chamados_locais") || "[]"); } catch (e) { return []; } }
-function pushLocal(x) { try { var l = localList(); l.unshift(x); localStorage.setItem("chamados_locais", JSON.stringify(l.slice(0, 30))); } catch (e) { } }
+function saveLocalList(l) { try { localStorage.setItem("chamados_locais", JSON.stringify((l || []).slice(0, 30))); } catch (e) { } }
+function pushLocal(x) { var l = localList(); l.unshift(x); saveLocalList(l); }
+
+function isLocalItemValid(item, dbRow) {
+    if (!item || !dbRow) return false;
+    if (item.id && dbRow.id && String(item.id) !== String(dbRow.id)) return false;
+    if (item.n != null && dbRow.num != null && Number(item.n) !== Number(dbRow.num)) return false;
+    if (item.t != null && dbRow.titulo != null && String(item.t).trim() !== String(dbRow.titulo).trim()) return false;
+    if (item.d != null && dbRow.criado_em) {
+        var dbMs = Date.parse(dbRow.criado_em);
+        if (!isNaN(dbMs) && Math.abs(dbMs - Number(item.d)) > 120000) return false;
+    }
+    return true;
+}
+
+async function validateLocalTickets(force) {
+    if (!isShared() || !sess) return false;
+    var items = localList();
+    if (!items.length) return false;
+    var now = Date.now();
+    if (!force && (now - localValidatedAt) < 15000) return false;
+    localValidatedAt = now;
+
+    var ids = items.map(function (x) { return x.id; }).filter(Boolean);
+    var nums = items.map(function (x) { return x.n; }).filter(function (n) { return n != null && !isNaN(Number(n)); }).map(Number);
+    if (!ids.length && !nums.length) {
+        saveLocalList([]);
+        return true;
+    }
+
+    var rows = [];
+    try {
+        if (ids.length) {
+            var rById = await sb.from("chamados").select("id,num,titulo,criado_em").in("id", ids);
+            if (rById.error) return false;
+            rows = rows.concat(rById.data || []);
+        }
+        if (nums.length) {
+            var rByNum = await sb.from("chamados").select("id,num,titulo,criado_em").in("num", nums);
+            if (rByNum.error) return false;
+            var seen = {};
+            rows.forEach(function (r) { if (r && r.id) seen[r.id] = true; });
+            (rByNum.data || []).forEach(function (r) {
+                if (r && !seen[r.id]) { rows.push(r); if (r.id) seen[r.id] = true; }
+            });
+        }
+    } catch (e) {
+        return false;
+    }
+
+    var byId = {}, byNum = {};
+    rows.forEach(function (r) {
+        if (r.id) byId[String(r.id)] = r;
+        if (r.num != null) byNum[Number(r.num)] = r;
+    });
+
+    var valid = items.filter(function (item) {
+        var row = (item.id && byId[String(item.id)]) || (item.n != null && byNum[Number(item.n)]) || null;
+        return isLocalItemValid(item, row);
+    });
+
+    if (valid.length !== items.length) {
+        saveLocalList(valid);
+        return true;
+    }
+    return false;
+}
+
+function scheduleLocalValidation(force) {
+    if (!isShared() || !sess) return;
+    setTimeout(async function () {
+        if (!isShared() || !sess || userBusy()) return;
+        var changed = await validateLocalTickets(!!force);
+        if (changed && !userBusy()) {
+            var box = $("shared_list_box");
+            if (box) box.outerHTML = sharedCard();
+        }
+    }, 50);
+}
+
 function sharedCard() {
     var l = localList();
-    return '<div class="card"><h2>Chamados abertos neste computador (' + l.length + ')</h2>'
+    return '<div id="shared_list_box" class="card"><h2>Chamados abertos neste computador (' + l.length + ')</h2>'
         + (l.length ? l.map(function (x) { return '<div class="row" style="cursor:default"><span class="num">' + pad(x.n) + '</span><div class="grow"><div class="t">' + esc(x.t) + '</div><small>' + dt(x.d) + '</small></div></div>'; }).join("") : '<div class="empty">Nenhum chamado aberto por aqui ainda.</div>')
         + '<small style="color:var(--mut)">Para acompanhar o andamento e ver as respostas da equipe, entre com uma conta própria (botão “Criar conta”).</small></div>';
 }
@@ -598,7 +682,7 @@ function startRealtime() {
         .subscribe();
 }
 function stopRealtime() { if (rt) { try { sb.removeChannel(rt); } catch (e) { } rt = null; } }
-window.addEventListener("focus", function () { news = 0; document.title = "Central de Chamados"; });
+window.addEventListener("focus", function () { news = 0; document.title = "Central de Chamados"; if (isShared() && sess && loaded) scheduleLocalValidation(true); });
 setInterval(function () { if (sess && role === "admin" && loaded && !busy && !userBusy()) silentReload(); }, 60000);
 
 /* ----- relatórios e exportação ----- */
@@ -813,7 +897,7 @@ document.addEventListener("click", async function (e) {
         });
         return;
     }
-    if (a === "refresh") { await act(reload); return; }
+    if (a === "refresh") { await act(reload); if (isShared()) scheduleLocalValidation(true); return; }
     if (a === "notif") { try { await Notification.requestPermission(); } catch (err) { } render(); return; }
     if (a === "export_csv") { exportCsv(); return; }
     if (a === "export_json") { exportJson(); return; }
@@ -878,7 +962,10 @@ document.addEventListener("click", async function (e) {
             if (gim.length) { n.files = gim; n.imgs = gim; }
             await persist(t);
             S.tickets.unshift(t); pend = []; sent = t.num;
-            if (isShared()) pushLocal({ n: t.num, t: gt, d: Date.now() });
+            if (isShared()) {
+                pushLocal({ id: t.id, n: t.num, t: gt, d: t.created });
+                localValidatedAt = Date.now();
+            }
         });
         return;
     }
