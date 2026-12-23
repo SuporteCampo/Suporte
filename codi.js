@@ -103,10 +103,10 @@ function handleUserPrintFile(file) {
 
 /* ----- acesso ao banco ----- */
 function chk(r) { if (r.error) throw r.error; return r.data; }
-async function fetchAll(tb) {
-    var out = [], i = 0;
+async function fetchAll(tb, cols) {
+    var out = [], i = 0, selCols = cols || "*";
     for (; ;) {
-        var r = await sb.from(tb).select("*").order("id").range(i, i + 999);
+        var r = await sb.from(tb).select(selCols).order("id").range(i, i + 999);
         var d = chk(r) || [];
         out = out.concat(d);
         if (d.length < 1000) return out;
@@ -114,22 +114,39 @@ async function fetchAll(tb) {
     }
 }
 
+var COLS_CHAMADOS = "id,num,titulo,descricao,usuario_id,categoria,prioridade,status,tecnico,inicio,termino,criado_em,atualizado_em,solicitante_nome,solicitante_pc,solicitante_dep,aberto_por,ip_origem,dispositivo";
+var COLS_OBS = "id,chamado_id,criado_em,texto,autor,sistema,publica";
+var COLS_USERS = "id,ordem_cadastro,nome,pc,usuario_login,senha_id,email_usuario,email_senha_id,memoria,processador,departamento,acesso_remoto,print_caminho";
+var COLS_ANEXOS = "id,observacao_id,caminho";
+var COLS_PERFIS = "id,email,nome,papel,ativo";
+
 async function reload() {
     var pf = await sb.from("perfis").select("papel,ativo").eq("id", sess.user.id).maybeSingle();
     if (pf.error) throw pf.error;
     if (pf.data && pf.data.ativo === false) {
-        try { await sb.auth.signOut({ scope: "local" }); } catch (e) { }
         sess = null; booted = false; loaded = false;
         loginNote = "Esta conta está inativa. Fale com o administrador.";
+        try { await sb.auth.signOut({ scope: "local" }); } catch (e) { }
         throw new Error("Esta conta está inativa. Fale com o administrador.");
     }
     role = (pf.data && pf.data.papel) || "usuario";
     var adm = role === "admin";
-    var us = adm ? await fetchAll("usuarios") : [];
-    var cs = await fetchAll("chamados");
-    var ob = await fetchAll("observacoes");
-    var an = adm ? await fetchAll("anexos") : [];
-    var pl = adm ? await fetchAll("perfis") : [];
+    var batch = adm
+        ? await Promise.all([
+            fetchAll("usuarios", COLS_USERS),
+            fetchAll("chamados", COLS_CHAMADOS),
+            fetchAll("observacoes", COLS_OBS),
+            fetchAll("anexos", COLS_ANEXOS),
+            fetchAll("perfis", COLS_PERFIS)
+        ])
+        : await Promise.all([
+            Promise.resolve([]),
+            fetchAll("chamados", COLS_CHAMADOS),
+            fetchAll("observacoes", COLS_OBS),
+            Promise.resolve([]),
+            Promise.resolve([])
+        ]);
+    var us = batch[0], cs = batch[1], ob = batch[2], an = batch[3], pl = batch[4];
 
     var paths = an.map(function (a) { return a.caminho; });
     us.forEach(function (u) { if (u.print_caminho) paths.push(u.print_caminho); });
@@ -565,20 +582,22 @@ async function validateLocalTickets(force) {
 
     var rows = [];
     try {
-        if (ids.length) {
-            var rById = await sb.from("chamados").select("id,num,titulo,criado_em").in("id", ids);
-            if (rById.error) return false;
-            rows = rows.concat(rById.data || []);
+        var reqs = [];
+        if (ids.length) reqs.push(sb.from("chamados").select("id,num,titulo,criado_em").in("id", ids));
+        if (nums.length) reqs.push(sb.from("chamados").select("id,num,titulo,criado_em").in("num", nums));
+        var resList = await Promise.all(reqs);
+        for (var i = 0; i < resList.length; i++) {
+            if (resList[i].error) return false;
         }
-        if (nums.length) {
-            var rByNum = await sb.from("chamados").select("id,num,titulo,criado_em").in("num", nums);
-            if (rByNum.error) return false;
-            var seen = {};
-            rows.forEach(function (r) { if (r && r.id) seen[r.id] = true; });
-            (rByNum.data || []).forEach(function (r) {
-                if (r && !seen[r.id]) { rows.push(r); if (r.id) seen[r.id] = true; }
+        var seen = {};
+        resList.forEach(function (r) {
+            (r.data || []).forEach(function (row) {
+                if (row && !seen[row.id]) {
+                    rows.push(row);
+                    if (row.id) seen[row.id] = true;
+                }
             });
-        }
+        });
     } catch (e) {
         return false;
     }
@@ -798,9 +817,9 @@ document.addEventListener("click", async function (e) {
     }
     if (a === "logout") {
         stopRealtime();
-        try { await sb.auth.signOut({ scope: "local" }); } catch (err) { }
         sess = null; booted = false; loaded = false; S.users = []; S.tickets = []; S.emails = []; sel = null; form = null; uPrintData = ""; setWarn("");
         render();
+        try { await sb.auth.signOut({ scope: "local" }); } catch (err) { }
         return;
     }
     if (a === "lmode") {
