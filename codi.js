@@ -4,10 +4,14 @@ var SUPA_KEY = "sb_publishable_b0NJqQAgStkEfV3nFS0hhg_o2uOCQLy";
 var BUCKET = "prints";
 /* ===== CHAVES LIGA/DESLIGA ===== */
 var TURNSTILE_SITE_KEY = "";   // captcha Cloudflare Turnstile. Vazio = desligado.
-var DEFAULT_EMAIL = "";        // conta compartilhada (opcional). Vazio = cada pessoa usa a própria conta.
-var DEFAULT_PASS = "";
+var DEFAULT_EMAIL = "chamados@gmail.com";   // conta compartilhada: o login já vem preenchido para abrir chamado sem criar conta.
+var DEFAULT_PASS = "123456";                 // (ela só abre chamados; rode o supabase_compartilhada.sql para limitar e proteger)
 /* ================================= */
 var captchaToken = "", cfWidget = null, news = 0, rt = null, syncTimer = null;
+/* identificação do computador/navegador: usada para limitar chamados por hora */
+var DEVICE_ID = "";
+try { DEVICE_ID = localStorage.getItem("chamados_device") || ""; if (!DEVICE_ID) { DEVICE_ID = uuid(); localStorage.setItem("chamados_device", DEVICE_ID); } }
+catch (e) { DEVICE_ID = "tmp-" + uuid(); }
 var recoveryMode = false;
 var rowLimit = 10;
 var loginNote = "";
@@ -138,7 +142,7 @@ async function reload() {
     an.forEach(function (a) { if (urls[a.caminho]) (byObs[a.observacao_id] = byObs[a.observacao_id] || []).push(urls[a.caminho]); });
     var T = {};
     var tickets = cs.map(function (c) {
-        var t = { id: c.id, num: c.num, title: c.titulo, desc: c.descricao || "", userId: c.usuario_id, cat: c.categoria, prio: c.prioridade, status: c.status, tech: c.tecnico || "", start: Date.parse(c.inicio), end: c.termino ? Date.parse(c.termino) : null, created: Date.parse(c.criado_em), updated: Date.parse(c.atualizado_em), sNome: c.solicitante_nome || "", sPc: c.solicitante_pc || "", sDep: c.solicitante_dep || "", owner: c.aberto_por || "", notes: [], _q: [] };
+        var t = { id: c.id, num: c.num, title: c.titulo, desc: c.descricao || "", userId: c.usuario_id, cat: c.categoria, prio: c.prioridade, status: c.status, tech: c.tecnico || "", start: Date.parse(c.inicio), end: c.termino ? Date.parse(c.termino) : null, created: Date.parse(c.criado_em), updated: Date.parse(c.atualizado_em), sNome: c.solicitante_nome || "", sPc: c.solicitante_pc || "", sDep: c.solicitante_dep || "", owner: c.aberto_por || "", ipOrigem: c.ip_origem || "", disp: c.dispositivo || "", notes: [], _q: [] };
         T[c.id] = t; return t;
     });
     ob.forEach(function (o) { var t = T[o.chamado_id]; if (t) t.notes.push({ id: o.id, t: Date.parse(o.criado_em), text: o.texto, author: o.autor || "", sys: !!o.sistema, pub: !!o.publica, imgs: byObs[o.id] || [], files: [] }); });
@@ -170,7 +174,10 @@ async function reload() {
 
 async function persist(t) {
     var row = { titulo: t.title, descricao: t.desc || null, usuario_id: t.userId, categoria: t.cat, prioridade: t.prio, status: t.status, tecnico: t.tech || null, inicio: iso(t.start || t.created), termino: t.end ? iso(t.end) : null, atualizado_em: iso(t.updated), solicitante_nome: t.sNome || null, solicitante_pc: t.sPc || null, solicitante_dep: t.sDep || null };
-    if (t._new) {
+    if (t._new && role !== "admin") {
+        var rn = await sb.rpc("abrir_chamado", { p_id: t.id, p_titulo: t.title, p_descricao: t.desc || null, p_categoria: t.cat, p_prioridade: t.prio, p_nome: t.sNome || null, p_pc: t.sPc || null, p_dep: t.sDep || null, p_dispositivo: DEVICE_ID });
+        t.num = Number(chk(rn)); t._new = false;
+    } else if (t._new) {
         row.id = t.id; row.criado_em = iso(t.created); row.aberto_por = sess.user.id;
         var r = await sb.from("chamados").insert(row).select("num").single();
         t.num = chk(r).num; t._new = false;
@@ -397,7 +404,7 @@ function detail(t) {
     h += '<p style="white-space:pre-wrap">' + esc(t.desc || "Sem descrição.") + '</p><div class="grid">';
     h += '<div><label>Status</label><select data-a="chg" data-k="status">' + opts(ST, t.status) + '</select></div><div><label>Prioridade</label><select data-a="chg" data-k="prio">' + opts(PR, t.prio) + '</select></div><div><label>Categoria</label><select data-a="chg" data-k="cat">' + opts(CAT, t.cat) + '</select></div>';
     h += '<div><label>Técnico responsável</label><input id="tec" value="' + esc(t.tech || "") + '" placeholder="Quem está atendendo"></div><div><label>Início do atendimento</label><input type="datetime-local" id="st" value="' + lv(t.start || t.created) + '"></div><div><label>Término</label><input type="datetime-local" id="en" value="' + (t.end ? lv(t.end) : "") + '"' + (CL.indexOf(t.status) < 0 ? " disabled" : "") + '></div><div><label>Tempo de atendimento</label><div style="padding:8px 0;font-weight:600">' + (t.end ? dur(t.start || t.created, t.end) : CL.indexOf(t.status) > -1 ? "término não informado" : "em andamento: " + dur(t.start || t.created, Date.now())) + '</div></div></div>';
-    h += '<p style="color:var(--mut);font-size:13px;margin:0 0 8px">⏱ Para marcar como Resolvido ou Fechado é obrigatório informar a hora de início e a hora de término.</p><small style="color:var(--mut)">👤 ' + esc(u.nome) + " · 💻 " + esc(u.pc) + (u.dep ? " · 🏢 " + esc(u.dep) : "") + (u.remoto ? " · 🖥️ Remoto: " + esc(u.remoto) : "") + (u.mem || u.cpu ? " · 🖥 " + esc([u.mem, u.cpu].filter(Boolean).join(" / ")) : "") + " · aberto em " + dt(t.created) + '</small>' + (!t.userId && S.users.length ? '<div style="margin-top:10px;max-width:360px"><label>Vincular à máquina cadastrada</label><select data-a="link"><option value="">Selecione…</option>' + S.users.map(function (x) { return '<option value="' + x.id + '">' + esc(x.nome) + " — " + esc(x.pc) + '</option>'; }).join("") + '</select></div>' : "") + '</div>';
+    h += '<p style="color:var(--mut);font-size:13px;margin:0 0 8px">⏱ Para marcar como Resolvido ou Fechado é obrigatório informar a hora de início e a hora de término.</p><small style="color:var(--mut)">👤 ' + esc(u.nome) + " · 💻 " + esc(u.pc) + (u.dep ? " · 🏢 " + esc(u.dep) : "") + (u.remoto ? " · 🖥️ Remoto: " + esc(u.remoto) : "") + (u.mem || u.cpu ? " · 🖥 " + esc([u.mem, u.cpu].filter(Boolean).join(" / ")) : "") + " · aberto em " + dt(t.created) + (t.ipOrigem ? " · IP: " + esc(t.ipOrigem) : "") + (t.disp ? " · dispositivo " + esc(t.disp.slice(0, 8)) : "") + '</small>' + (!t.userId && S.users.length ? '<div style="margin-top:10px;max-width:360px"><label>Vincular à máquina cadastrada</label><select data-a="link"><option value="">Selecione…</option>' + S.users.map(function (x) { return '<option value="' + x.id + '">' + esc(x.nome) + " — " + esc(x.pc) + '</option>'; }).join("") + '</select></div>' : "") + '</div>';
     h += '<div class="card"><h2>Observações</h2><div class="tl">' + t.notes.slice().reverse().map(function (n) { return '<div class="nt ' + (n.sys ? "sys" : "") + '"><small>' + esc(n.author || "Sistema") + " · " + dt(n.t) + (n.pub ? " · 👁 visível ao solicitante" : "") + '</small><p>' + esc(n.text) + '</p>' + imgsHtml(n.imgs) + '</div>'; }).join("") + '</div>';
     h += '<hr style="border:0;border-top:1px solid var(--bd);margin:14px 0"><div class="bar"><input id="na" style="flex:0 1 220px" placeholder="Seu nome" value="' + esc(S.author || "") + '"></div><textarea id="nt" placeholder="Escreva uma observação sobre o atendimento…"></textarea>' + attachBox() + '<label style="display:flex;gap:6px;align-items:center;margin:8px 0 0;font-size:13px;color:var(--tx)"><input type="checkbox" id="np" style="width:auto"> Mostrar esta observação ao solicitante (ele vê em “Meus chamados”)</label><div style="margin-top:8px"><button class="b" data-a="note">Adicionar observação</button></div></div>';
     return h;
@@ -514,7 +521,23 @@ function emailsView() {
 }
 
 /* ----- tela do usuário comum ----- */
+function isShared() { return !!DEFAULT_EMAIL && !!sess && normEmail(sess.user && sess.user.email) === normEmail(DEFAULT_EMAIL); }
+function localList() { try { return JSON.parse(localStorage.getItem("chamados_locais") || "[]"); } catch (e) { return []; } }
+function pushLocal(x) { try { var l = localList(); l.unshift(x); localStorage.setItem("chamados_locais", JSON.stringify(l.slice(0, 30))); } catch (e) { } }
+function sharedCard() {
+    var l = localList();
+    return '<div class="card"><h2>Chamados abertos neste computador (' + l.length + ')</h2>'
+        + (l.length ? l.map(function (x) { return '<div class="row" style="cursor:default"><span class="num">' + pad(x.n) + '</span><div class="grow"><div class="t">' + esc(x.t) + '</div><small>' + dt(x.d) + '</small></div></div>'; }).join("") : '<div class="empty">Nenhum chamado aberto por aqui ainda.</div>')
+        + '<small style="color:var(--mut)">Para acompanhar o andamento e ver as respostas da equipe, entre com uma conta própria (botão “Criar conta”).</small></div>';
+}
 function portalView() {
+    var h = portalViewBase();
+    if (!isShared()) return h;
+    var cut = h.lastIndexOf('<div class="card"><h2>Meus chamados');
+    h = (cut > -1 ? h.slice(0, cut) : h) + sharedCard();
+    return h.replace('as respostas aparecem em “Meus chamados”, logo abaixo.', 'anote o número. Para acompanhar as respostas, crie uma conta própria.');
+}
+function portalViewBase() {
     var mine = S.tickets.slice().sort(function (a, b) { return b.created - a.created; });
     return (sent ? '<div class="card" style="border-color:var(--s-resolvido)">✅ Chamado <b>' + pad(sent) + '</b> aberto com sucesso! Guarde esse número. A equipe de TI vai atender em breve e as respostas aparecem em “Meus chamados”, logo abaixo.</div>' : '')
         + '<div class="card"><h2>Abrir chamado</h2><div class="grid">'
@@ -835,6 +858,7 @@ document.addEventListener("click", async function (e) {
             if (gim.length) { n.files = gim; n.imgs = gim; }
             await persist(t);
             S.tickets.unshift(t); pend = []; sent = t.num;
+            if (isShared()) pushLocal({ n: t.num, t: gt, d: Date.now() });
         });
         return;
     }
