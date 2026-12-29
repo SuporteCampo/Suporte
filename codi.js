@@ -24,6 +24,7 @@ var S = { users: [], tickets: [], emails: [], author: "" }, view = "tickets", se
 var existingSignupEmail = "", askUpdatePass = false, showUpdatePassForm = false;
 var uPrintData = "";
 var localValidatedAt = 0;
+var urlCache = {}, lastKey = "", dropDraft = false, reloadSeq = 0;
 try { S.author = localStorage.getItem("chamados_autor") || ""; } catch (e) { }
 
 var sk = function (s) { return "s-" + s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s.*/, ""); };
@@ -39,7 +40,7 @@ function iso(ms) { return new Date(ms).toISOString(); }
 function user(id) { return S.users.find(function (u) { return u.id === id; }); }
 function tk(id) { return S.tickets.find(function (t) { return t.id === id; }); }
 function pad(n) { return "#" + String(n || 0).padStart(4, "0"); }
-function pill(s) { return '<span class="pill" style="color:var(--' + sk(s) + ')">' + s + '</span>'; }
+function pill(s) { return '<span class="pill" style="color:var(--' + esc(sk(String(s || ""))) + ')">' + esc(s) + '</span>'; }
 function opts(a, v) { return a.map(function (x) { return '<option' + (x === v ? " selected" : "") + '>' + esc(x) + '</option>'; }).join(""); }
 function $(i) { return document.getElementById(i); }
 function lv(ms) { var d = new Date(ms); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); }
@@ -121,6 +122,7 @@ var COLS_ANEXOS = "id,observacao_id,caminho";
 var COLS_PERFIS = "id,email,nome,papel,ativo";
 
 async function reload() {
+    var seq = ++reloadSeq;
     var pf = await sb.from("perfis").select("papel,ativo").eq("id", sess.user.id).maybeSingle();
     if (pf.error) throw pf.error;
     if (pf.data && pf.data.ativo === false) {
@@ -151,17 +153,26 @@ async function reload() {
     var paths = an.map(function (a) { return a.caminho; });
     us.forEach(function (u) { if (u.print_caminho) paths.push(u.print_caminho); });
     var urls = {};
-    if (paths.length) {
-        var r = await sb.storage.from(BUCKET).createSignedUrls(paths, 3600);
+    var nowUrl = Date.now();
+    var missing = paths.filter(function (p) {
+        var c = urlCache[p];
+        if (c && c.exp > nowUrl) { urls[p] = c.url; return false; }
+        return true;
+    });
+    if (missing.length) {
+        var r = await sb.storage.from(BUCKET).createSignedUrls(missing, 3600);
         if (r.error) throw r.error;
-        (r.data || []).forEach(function (x) { if (x.signedUrl) urls[x.path] = x.signedUrl; });
+        (r.data || []).forEach(function (x) {
+            if (x.signedUrl) { urls[x.path] = x.signedUrl; urlCache[x.path] = { url: x.signedUrl, exp: nowUrl + 3000000 }; }
+        });
     }
+    if (seq !== reloadSeq || !sess) return; // chegou atrasado: já existe uma leitura mais nova (ou saiu da conta)
     var byObs = {};
     an.forEach(function (a) { if (urls[a.caminho]) (byObs[a.observacao_id] = byObs[a.observacao_id] || []).push(urls[a.caminho]); });
     var T = {};
     var tickets = cs.map(function (c) {
         var parsedCreated = Date.parse(c.criado_em), parsedStart = c.inicio ? Date.parse(c.inicio) : null;
-        var effectiveStart = (c.status === "Aberto" && parsedStart === parsedCreated) ? null : parsedStart;
+        var effectiveStart = (CL.indexOf(c.status) < 0 && parsedStart === parsedCreated) ? null : parsedStart;
         var t = { id: c.id, num: c.num, title: c.titulo, desc: c.descricao || "", userId: c.usuario_id, cat: c.categoria, prio: c.prioridade, status: c.status, tech: c.tecnico || "", start: effectiveStart, end: c.termino ? Date.parse(c.termino) : null, created: parsedCreated, updated: Date.parse(c.atualizado_em), sNome: c.solicitante_nome || "", sPc: c.solicitante_pc || "", sDep: c.solicitante_dep || "", owner: c.aberto_por || "", ipOrigem: c.ip_origem || "", disp: c.dispositivo || "", notes: [], _q: [] };
         T[c.id] = t; return t;
     });
@@ -191,6 +202,7 @@ async function reload() {
     }).sort(function (a, b) { return a.email.localeCompare(b.email, "pt-BR"); });
     S.tickets = tickets;
     loaded = true;
+    if (adm) startRealtime(); // também vale quando a primeira carga falhou e a pessoa tentou de novo
 }
 
 async function persist(t) {
@@ -221,6 +233,7 @@ async function persist(t) {
 }
 
 async function act(fn, rb) {
+    // o render() preserva o que estiver digitado, mesmo quando dá erro
     if (busy) return;
     busy = true; $("busy").hidden = false; setWarn("");
     try { await fn(); }
@@ -351,7 +364,27 @@ function recoveryView() {
         + '<button class="b" data-a="saverec">Salvar nova senha</button>'
         + '</div>';
 }
+/* ----- mantém o que foi digitado quando a tela é redesenhada ----- */
+var DRAFT_IDS = ["sn", "gn", "gp", "gd", "gc", "gpr", "gt", "gdesc", "fu", "fc", "fp", "ft", "fd", "nt", "na", "np", "up", "ul", "us", "um", "uc", "un", "ud", "uem", "ues", "uesd", "ur", "em_new"];
+function screenKey() { return [!!sess, loaded, recoveryMode, loginMode, role, view, sel, form === "t", form && form.u].join("|"); }
+function takeDraft() {
+    var d = {};
+    DRAFT_IDS.forEach(function (id) { var e = $(id); if (e) d[id] = e.type === "checkbox" ? e.checked : e.value; });
+    var a = document.activeElement;
+    if (a && a.id && a.id in d) { d._focus = a.id; try { d._pos = [a.selectionStart, a.selectionEnd]; } catch (x) { } }
+    return d;
+}
+function putDraft(d) {
+    DRAFT_IDS.forEach(function (id) { var e = $(id); if (e && id in d) { if (e.type === "checkbox") e.checked = d[id]; else e.value = d[id]; } });
+    if (d._focus && $(d._focus)) { $(d._focus).focus(); try { if (d._pos && d._pos[0] != null) $(d._focus).setSelectionRange(d._pos[0], d._pos[1]); } catch (x) { } }
+}
 function render() {
+    var key = screenKey(), draft = (key === lastKey && !dropDraft) ? takeDraft() : null;
+    lastKey = key; dropDraft = false;
+    draw();
+    if (draft) putDraft(draft);
+}
+function draw() {
     $("nav").innerHTML = sess
         ? (role === "admin" ? [["tickets", "Chamados"], ["users", "Usuários"], ["emails", "E-mails"], ["reports", "Relatórios"], ["audit", "Histórico"]] : []).map(function (x) {
             return '<button data-a="tab" data-v="' + x[0] + '" class="' + (view === x[0] ? "on" : "") + '">' + x[1] + '</button>';
@@ -378,25 +411,24 @@ function render() {
 }
 function listView() {
     var c = {}; ST.forEach(function (s) { c[s] = S.tickets.filter(function (t) { return t.status === s; }).length; });
-    var h = '<div class="card"><div class="bar"><input id="q" placeholder="Buscar por título, usuário, PC ou número…" value="' + esc(f.q) + '"><button class="b" data-a="newt">+ Novo chamado</button></div>';
-    h += '<div class="chips"><span class="chip ' + (f.st ? "" : "on") + '" data-a="fst" data-v="">Todos (' + S.tickets.length + ')</span>' + ST.map(function (s) { return '<span class="chip ' + (f.st === s ? "on" : "") + '" data-a="fst" data-v="' + s + '">' + s + ' (' + c[s] + ')</span>'; }).join("") + '</div>';
+    var h = '<div class="card"><div class="bar"><input id="q" placeholder="Buscar por título, descrição, pessoa, PC, técnico ou número…" value="' + esc(f.q) + '"><button class="b" data-a="newt">+ Novo chamado</button></div>';
+    h += '<div class="chips"><span tabindex="0" role="button" class="chip ' + (f.st ? "" : "on") + '" data-a="fst" data-v="">Todos (' + S.tickets.length + ')</span>' + ST.map(function (s) { return '<span tabindex="0" role="button" class="chip ' + (f.st === s ? "on" : "") + '" data-a="fst" data-v="' + s + '">' + s + ' (' + c[s] + ')</span>'; }).join("") + '</div>';
     if (form === "t") h += ticketForm();
     return h + '<div id="rows"></div></div>';
 }
 function ticketForm() {
     if (!S.users.length) return '<div class="card empty">Cadastre pelo menos um usuário antes de abrir um chamado. <br><br><button class="b" data-a="tab" data-v="users">Ir para Usuários</button></div>';
-    return '<div class="card"><h2>Novo chamado</h2><div class="grid"><div><label>Usuário solicitante</label><select id="fu">' + S.users.map(function (u) { return '<option value="' + u.id + '">' + esc(u.nome) + " — " + esc(u.pc) + '</option>'; }).join("") + '</select></div><div><label>Categoria</label><select id="fc">' + opts(CAT) + '</select></div><div><label>Prioridade</label><select id="fp">' + opts(PR, "Média") + '</select></div><div><label>Início do atendimento</label><input type="datetime-local" id="fs" value="' + lv(Date.now()) + '"></div></div><div style="margin-bottom:10px"><label>Título</label><input id="ft" style="width:100%;box-sizing:border-box"></div><div style="margin-bottom:10px"><label>Descrição do problema</label><textarea id="fd"></textarea>' + attachBox() + '</div><button class="b" data-a="savet">Abrir chamado</button> <button class="g" data-a="cancel">Cancelar</button></div>';
+    return '<div class="card"><h2>Novo chamado</h2><div class="grid"><div><label>Usuário solicitante</label><select id="fu">' + S.users.map(function (u) { return '<option value="' + u.id + '">' + esc(u.nome) + " — " + esc(u.pc) + '</option>'; }).join("") + '</select></div><div><label>Categoria</label><select id="fc">' + opts(CAT) + '</select></div><div><label>Prioridade</label><select id="fp">' + opts(PR, "Média") + '</select></div></div><div style="margin-bottom:10px"><label>Título</label><input id="ft" style="width:100%;box-sizing:border-box"></div><div style="margin-bottom:10px"><label>Descrição do problema</label><textarea id="fd"></textarea>' + attachBox() + '</div><button class="b" data-a="savet">Abrir chamado</button> <button class="g" data-a="cancel">Cancelar</button></div>';
 }
 
 function rows() {
-    var terms = String(f.q || "").toLowerCase().trim().split(/\s+/).filter(Boolean);
+    var terms = normBusca(f.q).trim().split(/\s+/).filter(Boolean);
     var filtered = S.tickets.filter(function (t) {
         if (f.st && t.status !== f.st) return false;
         if (!terms.length) return true;
         var u = user(t.userId) || {};
-        var obsList = (t.notes || []).filter(function (n) { return !n.sys && n.text; });
-        var firstObs = obsList.length ? (obsList[0].text || "") : "";
-        var hay = (pad(t.num) + " " + (t.title || "") + " " + (u.nome || "") + " " + (u.pc || "") + " " + firstObs).toLowerCase();
+        var obs = (t.notes || []).filter(function (n) { return !n.sys; }).map(function (n) { return n.text; }).join(" ");
+        var hay = normBusca([pad(t.num), t.title, t.desc, u.nome || t.sNome, u.pc || t.sPc, u.dep || t.sDep, t.cat, t.tech, obs].join(" "));
         return terms.every(function (w) { return hay.indexOf(w) > -1; });
     }).sort(function (a, b) { return (b.num || 0) - (a.num || 0); });
 
@@ -412,14 +444,14 @@ function rows() {
             + esc(obsList[0].text)
             + '</div></div>'
             : "";
-        return '<div class="row" data-a="open" data-v="' + t.id + '">'
+        return '<div class="row" tabindex="0" role="button" data-a="open" data-v="' + t.id + '">'
             + '<span class="num">' + pad(t.num) + '</span>'
             + '<div class="grow">'
             + '<div class="t">' + esc(t.title) + '</div>'
             + obsHtml
             + '<small>' + esc(u.nome) + " · " + esc(u.pc) + " · " + esc(t.cat) + " · " + dt(t.end || t.updated) + (t.end ? " · ⏱ " + dur(t.start || t.created, t.end) : "") + '</small>'
             + '</div>'
-            + '<span class="pr ' + t.prio + '">' + t.prio + '</span>'
+            + '<span class="pr ' + esc(t.prio) + '">' + esc(t.prio) + '</span>'
             + pill(t.status)
             + '</div>';
     }).join("") : '<div class="empty">Nenhum chamado encontrado.</div>';
@@ -587,30 +619,13 @@ async function validateLocalTickets(force) {
     localValidatedAt = now;
 
     var ids = items.map(function (x) { return x.id; }).filter(Boolean);
-    var nums = items.map(function (x) { return x.n; }).filter(function (n) { return n != null && !isNaN(Number(n)); }).map(Number);
-    if (!ids.length && !nums.length) {
-        saveLocalList([]);
-        return true;
-    }
+    if (!ids.length) { saveLocalList([]); return true; }
 
     var rows = [];
     try {
-        var reqs = [];
-        if (ids.length) reqs.push(sb.from("chamados").select("id,num,titulo,criado_em").in("id", ids));
-        if (nums.length) reqs.push(sb.from("chamados").select("id,num,titulo,criado_em").in("num", nums));
-        var resList = await Promise.all(reqs);
-        for (var i = 0; i < resList.length; i++) {
-            if (resList[i].error) return false;
-        }
-        var seen = {};
-        resList.forEach(function (r) {
-            (r.data || []).forEach(function (row) {
-                if (row && !seen[row.id]) {
-                    rows.push(row);
-                    if (row.id) seen[row.id] = true;
-                }
-            });
-        });
+        var res = await sb.rpc("validar_chamados_locais", { p_ids: ids });
+        if (res.error) return false; // sem a função no banco, mantém a lista como está
+        rows = res.data || [];
     } catch (e) {
         return false;
     }
@@ -666,7 +681,7 @@ function portalViewBase() {
         + '<div><label>Categoria</label><select id="gc">' + opts(CAT) + '</select></div><div><label>Prioridade</label><select id="gpr">' + opts(PR, "Média") + '</select></div></div>'
         + '<div style="margin-bottom:10px"><label>Título *</label><input id="gt" style="width:100%;box-sizing:border-box" placeholder="Resuma o problema"></div>'
         + '<div style="margin-bottom:10px"><label>Descrição do problema</label><textarea id="gdesc"></textarea>' + attachBox() + '</div><button class="b" data-a="sendt">Abrir chamado</button></div>'
-        + '<div class="card"><h2>Meus chamados (' + mine.length + ')</h2>' + (mine.length ? mine.map(function (t) { return '<div class="row" data-a="open" data-v="' + t.id + '"><span class="num">' + pad(t.num) + '</span><div class="grow"><div class="t">' + esc(t.title) + '</div><small>' + dt(t.created) + '</small></div>' + pill(t.status) + '</div>'; }).join("") : '<div class="empty">Você ainda não abriu chamados.</div>') + '</div>';
+        + '<div class="card"><h2>Meus chamados (' + mine.length + ')</h2>' + (mine.length ? mine.map(function (t) { return '<div class="row" tabindex="0" role="button" data-a="open" data-v="' + t.id + '"><span class="num">' + pad(t.num) + '</span><div class="grow"><div class="t">' + esc(t.title) + '</div><small>' + dt(t.created) + '</small></div>' + pill(t.status) + '</div>'; }).join("") : '<div class="empty">Você ainda não abriu chamados.</div>') + '</div>';
 }
 
 /* ----- avisos em tempo real e atualização automática ----- */
@@ -685,7 +700,7 @@ function beep() {
 }
 function userBusy() {
     var a = document.activeElement, tag = a && a.tagName;
-    return busy || !!form || pend.length > 0 || !!closing || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    return busy || form === "t" || !!(form && form.u) || pend.length > 0 || !!closing || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
 }
 async function silentReload() {
     try { await reload(); render(); } catch (e) { if (!sess) render(); }
@@ -715,7 +730,8 @@ function startRealtime() {
 }
 function stopRealtime() { if (rt) { try { sb.removeChannel(rt); } catch (e) { } rt = null; } }
 window.addEventListener("focus", function () { news = 0; document.title = "Central de Chamados"; if (isShared() && sess && loaded) scheduleLocalValidation(true); });
-setInterval(function () { if (sess && role === "admin" && loaded && !busy && !userBusy()) silentReload(); }, 60000);
+setInterval(function () { if (!document.hidden && sess && role === "admin" && loaded && !busy && !userBusy()) silentReload(); }, 120000);
+document.addEventListener("visibilitychange", function () { if (!document.hidden && sess && role === "admin" && loaded) syncSoon(); });
 
 /* ----- relatórios e exportação ----- */
 function inPeriod(t) {
@@ -830,7 +846,7 @@ document.addEventListener("click", async function (e) {
     }
     if (a === "logout") {
         stopRealtime();
-        sess = null; booted = false; loaded = false; S.users = []; S.tickets = []; S.emails = []; sel = null; form = null; uPrintData = ""; setWarn("");
+        sess = null; booted = false; loaded = false; resetState(); setWarn("");
         render();
         try { await sb.auth.signOut({ scope: "local" }); } catch (err) { }
         return;
@@ -922,7 +938,7 @@ document.addEventListener("click", async function (e) {
         if (!recEm) { setWarn("Informe o e-mail para enviar a recuperação de senha."); return; }
         if (TURNSTILE_SITE_KEY && !captchaToken) { setWarn("Confirme a verificação de segurança."); return; }
         await act(async function () {
-            var res = await sb.auth.resetPasswordForEmail(recEm, { redirectTo: window.location.origin, captchaToken: captchaToken || undefined });
+            var res = await sb.auth.resetPasswordForEmail(recEm, { redirectTo: window.location.origin + (window.location.pathname === "/" ? "" : window.location.pathname), captchaToken: captchaToken || undefined });
             resetCaptcha();
             if (res.error) throw res.error;
             setWarn("E-mail de recuperação enviado para " + recEm + ".");
@@ -992,8 +1008,11 @@ document.addEventListener("click", async function (e) {
             var nowMs = Date.now(); var t = { id: uuid(), num: 0, title: gt, desc: gds, userId: null, cat: gc, prio: gpr, status: "Aberto", tech: "", start: null, end: null, created: nowMs, updated: nowMs, sNome: gn, sPc: gp, sDep: gd, notes: [], _q: [], _new: true };
             var n = log(t, "Chamado aberto por " + gn + (infoExtra ? " (" + infoExtra + ")" : "") + ".");
             if (gim.length) { n.files = gim; n.imgs = gim; }
-            await persist(t);
-            S.tickets.unshift(t); pend = []; sent = t.num;
+            var falha = "";
+            try { await persist(t); }
+            catch (e) { if (t._new) throw e; falha = (e && e.message) || String(e); }
+            S.tickets.unshift(t); pend = []; sent = t.num; dropDraft = true;
+            if (falha) setWarn("Chamado " + pad(t.num) + " aberto, mas não foi possível enviar a descrição extra ou o print (" + falha + "). Não abra de novo.");
             if (isShared()) {
                 pushLocal({ id: t.id, n: t.num, t: gt, d: t.created });
                 localValidatedAt = Date.now();
@@ -1003,14 +1022,14 @@ document.addEventListener("click", async function (e) {
     }
     if (a === "savet") {
         var ti = $("ft").value.trim(); if (!ti) { $("ft").focus(); return; }
-        var userId = $("fu").value, desc = $("fd").value.trim(), cat = $("fc").value, prio = $("fp").value, start = fromLv($("fs").value), imgs = pend.slice();
+        var userId = $("fu").value, desc = $("fd").value.trim(), cat = $("fc").value, prio = $("fp").value, imgs = pend.slice();
         await act(async function () {
             var nowSav = Date.now(); var t = { id: uuid(), num: 0, title: ti, desc: desc, userId: userId, cat: cat, prio: prio, status: "Aberto", tech: "", start: null, end: null, created: nowSav, updated: nowSav, notes: [], _q: [], _new: true };
             var us = user(userId) || {};
             var n = log(t, "Chamado aberto por " + us.nome + " (" + us.pc + ").");
             if (imgs.length) { n.files = imgs; n.imgs = imgs; }
             await persist(t);
-            S.tickets.unshift(t); pend = []; form = null;
+            S.tickets.unshift(t); pend = []; form = null; dropDraft = true;
         });
         return;
     }
@@ -1021,8 +1040,9 @@ document.addEventListener("click", async function (e) {
         await act(async function () {
             S.author = au; try { localStorage.setItem("chamados_autor", au); } catch (e) { }
             var n = log(t3, tx, au, pubN);
+
             if (imgs2.length) { n.files = imgs2; n.imgs = imgs2; }
-            pend = []; await persist(t3);
+            await persist(t3); pend = []; dropDraft = true;
         }, true);
         return;
     }
@@ -1054,6 +1074,7 @@ document.addEventListener("click", async function (e) {
                 var path = "usuarios/" + id + ".jpg";
                 var up = await sb.storage.from(BUCKET).upload(path, blob, { contentType: "image/jpeg", upsert: true });
                 if (up.error) throw new Error(authMsg(up.error.message));
+                delete urlCache[path];
                 printCaminho = path;
                 printUrl = uPrintData;
             } else if (clearPrint) {
@@ -1077,6 +1098,11 @@ document.addEventListener("click", async function (e) {
             d.ordem = savedRow && savedRow.ordem_cadastro != null
                 ? Number(savedRow.ordem_cadastro)
                 : (editing ? editing.ordem : (S.users.reduce(function (m, item) { return Math.max(m, item.ordem || 0); }, 0) + 1));
+
+            if (clearPrint && !printCaminho && editing && editing.printCaminho) {
+                delete urlCache[editing.printCaminho];
+                try { await sb.storage.from(BUCKET).remove([editing.printCaminho]); } catch (e) { }
+            }
 
             var sid = savedRow && savedRow.senha_id ? savedRow.senha_id : (editing ? editing.senha_id : null);
             if (rawSenha) {
@@ -1103,7 +1129,7 @@ document.addEventListener("click", async function (e) {
                 S.users.push(Object.assign({ id: id, _idx: nextIdx, ordem: d.ordem }, d));
             }
             uPrintData = "";
-            form = null;
+            form = null; dropDraft = true;
         }, true);
         return;
     }
@@ -1237,7 +1263,7 @@ document.addEventListener("change", async function (e) {
             var oldVal = t[k];
             t[k] = val;
             if (k === "status") {
-                if (val === "Em andamento") {
+                if (val === "Em andamento" && !t.start) {
                     t.start = Date.now();
                     log(t, "Hora de início definida para " + dt(t.start) + " ao mudar para “Em andamento”.");
                 } else if (CL.indexOf(val) < 0 && t.end) {
@@ -1273,6 +1299,11 @@ document.addEventListener("input", function (e) {
     else if (e.target.id === "uq") { uf.q = e.target.value; userRows(); }
 });
 document.addEventListener("keydown", function (e) { if (e.key === "Enter" && (e.target.id === "le" || e.target.id === "lp" || e.target.id === "lp2" || e.target.id === "sn")) { var b = document.querySelector('[data-a="login"],[data-a="signup"]'); if (b) b.click(); } });
+document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") $("ov").hidden = true;
+    var el = e.target;
+    if ((e.key === "Enter" || e.key === " ") && el.getAttribute && el.getAttribute("role") === "button" && el.dataset.a) { e.preventDefault(); el.click(); }
+});
 document.addEventListener("paste", function (e) {
     var it = (e.clipboardData || {}).items || [];
     if ($("uprint_box")) {
@@ -1294,7 +1325,11 @@ document.addEventListener("paste", function (e) {
 });
 
 /* ----- inicialização e login ----- */
-function boot() { booted = true; var m = sess && sess.user && sess.user.user_metadata; if (!S.author && m && m.nome) S.author = m.nome; act(reload).then(function () { if (role === "admin") startRealtime(); }); }
+function resetState() {
+    S.users = []; S.tickets = []; S.emails = []; S.audit = []; sel = null; form = null; closing = null; pend = []; uPrintData = "";
+    urlCache = {}; sent = 0; view = "tickets"; rowLimit = 10; f = { q: "", st: "" }; uf.q = ""; dropDraft = true; news = 0; document.title = "Central de Chamados";
+}
+function boot() { booted = true; var m = sess && sess.user && sess.user.user_metadata; if (!S.author && m && m.nome) S.author = m.nome; act(reload); }
 sb.auth.onAuthStateChange(function (ev, s) {
     if (ev === "PASSWORD_RECOVERY") {
         sess = s;
@@ -1305,7 +1340,7 @@ sb.auth.onAuthStateChange(function (ev, s) {
     if (ev === "SIGNED_OUT") {
         stopRealtime();
         sess = null; booted = false; loaded = false; recoveryMode = false;
-        S.users = []; S.tickets = []; S.emails = []; sel = null; form = null; uPrintData = ""; setWarn(""); render();
+        resetState(); setWarn(""); render();
     }
     else if (ev === "SIGNED_IN" && s && !booted && !recoveryMode) { sess = s; setTimeout(boot, 0); }
     else if (s) { sess = s; }

@@ -5,7 +5,7 @@
   <title>Central de Chamados</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎫</text></svg>">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=2">
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 </head>
 <body>
@@ -19,10 +19,10 @@
     <span id="busy" hidden>Salvando…</span>
   </header>
 
-  <div id="warn" class="card warn" hidden></div>
+  <div id="warn" class="card warn" role="alert" hidden></div>
   <main id="app"></main>
   <div id="ov" hidden onclick="this.hidden=true"><img id="ovi" alt=""></div>
 
-  <script src="codi.js"></script>
+  <script src="codi.js?v=2"></script>
 </body>
 </html>
