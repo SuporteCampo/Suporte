@@ -192,7 +192,7 @@ async function reload() {
 }
 
 async function persist(t) {
-    var row = { titulo: t.title, descricao: t.desc || null, usuario_id: t.userId, categoria: t.cat, prioridade: t.prio, status: t.status, tecnico: t.tech || null, inicio: iso(t.start || t.created), termino: t.end ? iso(t.end) : null, atualizado_em: iso(t.updated), solicitante_nome: t.sNome || null, solicitante_pc: t.sPc || null, solicitante_dep: t.sDep || null };
+    var row = { titulo: t.title, descricao: t.desc || null, usuario_id: t.userId, categoria: t.cat, prioridade: t.prio, status: t.status, tecnico: t.tech || null, criado_em: iso(t.created), inicio: iso(t.start || t.created), termino: t.end ? iso(t.end) : null, atualizado_em: iso(t.updated), solicitante_nome: t.sNome || null, solicitante_pc: t.sPc || null, solicitante_dep: t.sDep || null };
     if (t._new && role !== "admin") {
         var rn = await sb.rpc("abrir_chamado", { p_id: t.id, p_titulo: t.title, p_descricao: t.desc || null, p_categoria: t.cat, p_prioridade: t.prio, p_nome: t.sNome || null, p_pc: t.sPc || null, p_dep: t.sDep || null, p_dispositivo: DEVICE_ID });
         t.num = Number(chk(rn)); t._new = false;
@@ -254,7 +254,16 @@ async function timeChange(el) {
     setWarn("");
     var t = tk(sel), ms = fromLv(el.value), st = t.start || t.created;
     if (!el.value) { setWarn("Informe a data e a hora."); render(); return; }
-    if (el.id === "st") {
+    if (el.id === "cr") {
+        if (ms > Date.now() + 6e4) { setWarn("A abertura não pode estar no futuro."); render(); return; }
+        await act(async function () {
+            var oldCr = t.created;
+            if (!t.start || t.start === oldCr) t.start = ms;
+            t.created = ms;
+            log(t, "Hora de abertura ajustada de " + dt(oldCr) + " para " + dt(ms) + ".");
+            await persist(t);
+        }, true);
+    } else if (el.id === "st") {
         if (t.end && ms >= t.end) { setWarn("O início precisa ser antes do término."); render(); return; }
         await act(async function () { log(t, "Hora de início ajustada de " + dt(st) + " para " + dt(ms) + "."); t.start = ms; await persist(t); }, true);
     } else {
@@ -427,7 +436,7 @@ function detail(t) {
     var h = '<button class="g" data-a="back">← Voltar</button>' + delBtn + (closing && closing.id === t.id ? closePanel(t) : "") + '<div class="card" style="margin-top:12px"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span class="num">' + pad(t.num) + '</span><h2 style="margin:0;flex:1">' + esc(t.title) + '</h2>' + pill(t.status) + '</div>';
     h += '<p style="white-space:pre-wrap">' + esc(t.desc || "Sem descrição.") + '</p><div class="grid">';
     h += '<div><label>Status</label><select data-a="chg" data-k="status">' + opts(ST, t.status) + '</select></div><div><label>Prioridade</label><select data-a="chg" data-k="prio">' + opts(PR, t.prio) + '</select></div><div><label>Categoria</label><select data-a="chg" data-k="cat">' + opts(CAT, t.cat) + '</select></div>';
-    h += '<div><label>Técnico responsável</label><input id="tec" value="' + esc(t.tech || "") + '" placeholder="Quem está atendendo"></div><div><label>Início do atendimento</label><input type="datetime-local" id="st" value="' + lv(t.start || t.created) + '"></div><div><label>Término</label><input type="datetime-local" id="en" value="' + (t.end ? lv(t.end) : "") + '"' + (CL.indexOf(t.status) < 0 ? " disabled" : "") + '></div><div><label>Tempo de atendimento</label><div style="padding:8px 0;font-weight:600">' + (t.end ? dur(t.start || t.created, t.end) : CL.indexOf(t.status) > -1 ? "término não informado" : "em andamento: " + dur(t.start || t.created, Date.now())) + '</div></div></div>';
+    h += '<div><label>Técnico responsável</label><input id="tec" value="' + esc(t.tech || "") + '" placeholder="Quem está atendendo"></div><div><label>Abertura do chamado</label><input type="datetime-local" id="cr" value="' + lv(t.created) + '"></div><div><label>Início do atendimento</label><input type="datetime-local" id="st" value="' + lv(t.start || t.created) + '"></div><div><label>Término</label><input type="datetime-local" id="en" value="' + (t.end ? lv(t.end) : "") + '"' + (CL.indexOf(t.status) < 0 ? " disabled" : "") + '></div><div><label>Tempo de atendimento</label><div style="padding:8px 0;font-weight:600">' + (t.end ? dur(t.start || t.created, t.end) : CL.indexOf(t.status) > -1 ? "término não informado" : "em andamento: " + dur(t.start || t.created, Date.now())) + '</div></div></div>';
     h += '<p style="color:var(--mut);font-size:13px;margin:0 0 8px">⏱ Para marcar como Resolvido ou Fechado é obrigatório informar a hora de início e a hora de término.</p><small style="color:var(--mut)">👤 ' + esc(u.nome) + " · 💻 " + esc(u.pc) + (u.dep ? " · 🏢 " + esc(u.dep) : "") + (u.email ? " · ✉️ " + esc(u.email) : "") + (u.remoto ? " · 🖥️ Remoto: " + esc(u.remoto) : "") + (u.mem || u.cpu ? " · 🖥 " + esc([u.mem, u.cpu].filter(Boolean).join(" / ")) : "") + " · aberto em " + dt(t.created) + (t.ipOrigem ? " · IP: " + esc(t.ipOrigem) : "") + (t.disp ? " · dispositivo " + esc(t.disp.slice(0, 8)) : "") + '</small>' + (!t.userId && S.users.length ? '<div style="margin-top:10px;max-width:360px"><label>Vincular à máquina cadastrada</label><select data-a="link"><option value="">Selecione…</option>' + S.users.map(function (x) { return '<option value="' + x.id + '">' + esc(x.nome) + " — " + esc(x.pc) + '</option>'; }).join("") + '</select></div>' : "") + '</div>';
     h += '<div class="card"><h2>Observações</h2><div class="tl">' + t.notes.slice().reverse().map(function (n) { return '<div class="nt ' + (n.sys ? "sys" : "") + '"><small>' + esc(n.author || "Sistema") + " · " + dt(n.t) + (n.pub ? " · 👁 visível ao solicitante" : "") + '</small><p>' + esc(n.text) + '</p>' + imgsHtml(n.imgs) + '</div>'; }).join("") + '</div>';
     h += '<hr style="border:0;border-top:1px solid var(--bd);margin:14px 0"><div class="bar"><input id="na" style="flex:0 1 220px" placeholder="Seu nome" value="' + esc(S.author || "") + '"></div><textarea id="nt" placeholder="Escreva uma observação sobre o atendimento…"></textarea>' + attachBox() + '<label style="display:flex;gap:6px;align-items:center;margin:8px 0 0;font-size:13px;color:var(--tx)"><input type="checkbox" id="np" style="width:auto"> Mostrar esta observação ao solicitante (ele vê em “Meus chamados”)</label><div style="margin-top:8px"><button class="b" data-a="note">Adicionar observação</button></div></div>';
@@ -1237,7 +1246,7 @@ document.addEventListener("change", async function (e) {
     else if (el.id === "rp_from" || el.id === "rp_to") { if (el.id === "rp_from") f.rf = el.value; else f.rt = el.value; render(); }
     else if (el.id === "fi") { Array.prototype.forEach.call(el.files, addImg); el.value = ""; }
     else if (el.id === "ufi") { if (el.files && el.files[0]) handleUserPrintFile(el.files[0]); el.value = ""; }
-    else if (el.id === "st" || el.id === "en") { await timeChange(el); }
+    else if (el.id === "cr" || el.id === "st" || el.id === "en") { await timeChange(el); }
     else if (el.id === "tec") {
         var t2 = tk(sel), nv = el.value.trim();
         if ((t2.tech || "") !== nv) await act(async function () { log(t2, "Técnico responsável: " + (nv || "nenhum") + "."); t2.tech = nv; await persist(t2); }, true);
