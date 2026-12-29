@@ -160,7 +160,9 @@ async function reload() {
     an.forEach(function (a) { if (urls[a.caminho]) (byObs[a.observacao_id] = byObs[a.observacao_id] || []).push(urls[a.caminho]); });
     var T = {};
     var tickets = cs.map(function (c) {
-        var t = { id: c.id, num: c.num, title: c.titulo, desc: c.descricao || "", userId: c.usuario_id, cat: c.categoria, prio: c.prioridade, status: c.status, tech: c.tecnico || "", start: Date.parse(c.inicio), end: c.termino ? Date.parse(c.termino) : null, created: Date.parse(c.criado_em), updated: Date.parse(c.atualizado_em), sNome: c.solicitante_nome || "", sPc: c.solicitante_pc || "", sDep: c.solicitante_dep || "", owner: c.aberto_por || "", ipOrigem: c.ip_origem || "", disp: c.dispositivo || "", notes: [], _q: [] };
+        var parsedCreated = Date.parse(c.criado_em), parsedStart = c.inicio ? Date.parse(c.inicio) : null;
+        var effectiveStart = (c.status === "Aberto" && parsedStart === parsedCreated) ? null : parsedStart;
+        var t = { id: c.id, num: c.num, title: c.titulo, desc: c.descricao || "", userId: c.usuario_id, cat: c.categoria, prio: c.prioridade, status: c.status, tech: c.tecnico || "", start: effectiveStart, end: c.termino ? Date.parse(c.termino) : null, created: parsedCreated, updated: Date.parse(c.atualizado_em), sNome: c.solicitante_nome || "", sPc: c.solicitante_pc || "", sDep: c.solicitante_dep || "", owner: c.aberto_por || "", ipOrigem: c.ip_origem || "", disp: c.dispositivo || "", notes: [], _q: [] };
         T[c.id] = t; return t;
     });
     ob.forEach(function (o) { var t = T[o.chamado_id]; if (t) t.notes.push({ id: o.id, t: Date.parse(o.criado_em), text: o.texto, author: o.autor || "", sys: !!o.sistema, pub: !!o.publica, imgs: byObs[o.id] || [], files: [] }); });
@@ -987,7 +989,7 @@ document.addEventListener("click", async function (e) {
         var gd = $("gd").value.trim(), gc = $("gc").value, gpr = $("gpr").value, gds = $("gdesc").value.trim(), gim = pend.slice();
         await act(async function () {
             var infoExtra = [gp, gd].filter(Boolean).join(", ");
-            var t = { id: uuid(), num: 0, title: gt, desc: gds, userId: null, cat: gc, prio: gpr, status: "Aberto", tech: "", start: Date.now(), end: null, created: Date.now(), updated: Date.now(), sNome: gn, sPc: gp, sDep: gd, notes: [], _q: [], _new: true };
+            var nowMs = Date.now(); var t = { id: uuid(), num: 0, title: gt, desc: gds, userId: null, cat: gc, prio: gpr, status: "Aberto", tech: "", start: null, end: null, created: nowMs, updated: nowMs, sNome: gn, sPc: gp, sDep: gd, notes: [], _q: [], _new: true };
             var n = log(t, "Chamado aberto por " + gn + (infoExtra ? " (" + infoExtra + ")" : "") + ".");
             if (gim.length) { n.files = gim; n.imgs = gim; }
             await persist(t);
@@ -1003,7 +1005,7 @@ document.addEventListener("click", async function (e) {
         var ti = $("ft").value.trim(); if (!ti) { $("ft").focus(); return; }
         var userId = $("fu").value, desc = $("fd").value.trim(), cat = $("fc").value, prio = $("fp").value, start = fromLv($("fs").value), imgs = pend.slice();
         await act(async function () {
-            var t = { id: uuid(), num: 0, title: ti, desc: desc, userId: userId, cat: cat, prio: prio, status: "Aberto", tech: "", start: start, end: null, created: Date.now(), updated: Date.now(), notes: [], _q: [], _new: true };
+            var nowSav = Date.now(); var t = { id: uuid(), num: 0, title: ti, desc: desc, userId: userId, cat: cat, prio: prio, status: "Aberto", tech: "", start: null, end: null, created: nowSav, updated: nowSav, notes: [], _q: [], _new: true };
             var us = user(userId) || {};
             var n = log(t, "Chamado aberto por " + us.nome + " (" + us.pc + ").");
             if (imgs.length) { n.files = imgs; n.imgs = imgs; }
@@ -1236,10 +1238,8 @@ document.addEventListener("change", async function (e) {
             t[k] = val;
             if (k === "status") {
                 if (val === "Em andamento") {
-                    if (!t.start) {
-                        t.start = Date.now();
-                        log(t, "Hora de início preenchida automaticamente com " + dt(t.start) + " ao mudar para “Em andamento”.");
-                    }
+                    t.start = Date.now();
+                    log(t, "Hora de início definida para " + dt(t.start) + " ao mudar para “Em andamento”.");
                 } else if (CL.indexOf(val) < 0 && t.end) {
                     t.end = null;
                     log(t, "Chamado reaberto: hora de término removida.");
