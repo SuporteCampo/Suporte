@@ -10,7 +10,7 @@
   --pri: #03363d;
   --acc: #1f73b7;
   --accbg: #e6f1fa;
-  --s-aberto: #c2410c;
+  --s-aberto: #dc2626;
   --s-andamento: #1f73b7;
   --s-aguardando: #a16207;
   --s-resolvido: #15803d;
@@ -28,7 +28,7 @@
     --pri: #0b1f23;
     --acc: #5aa9e6;
     --accbg: #1c2f3f;
-    --s-aberto: #fb923c;
+    --s-aberto: #f87171;
     --s-andamento: #5aa9e6;
     --s-aguardando: #facc15;
     --s-resolvido: #4ade80;
@@ -342,3 +342,9 @@ button:disabled, input:disabled, select:disabled { opacity: .6; cursor: not-allo
   .row .grow { flex: 1 1 calc(100% - 70px); }
   .row .t { white-space: normal; overflow-wrap: anywhere; }
 }
+
+/* ----- chamado em aberto em destaque ----- */
+.row.aberto { background: rgba(220, 38, 38, .07); box-shadow: inset 4px 0 0 var(--s-aberto); }
+.row.aberto:hover { background: rgba(220, 38, 38, .13); }
+.row.aberto .num { color: var(--s-aberto); font-weight: 700; padding-left: 4px; }
+.row.aberto .pill { background: var(--s-aberto); border-color: var(--s-aberto); color: var(--card) !important; }

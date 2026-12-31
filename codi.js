@@ -444,7 +444,7 @@ function rows() {
             + esc(obsList[0].text)
             + '</div></div>'
             : "";
-        return '<div class="row" tabindex="0" role="button" data-a="open" data-v="' + t.id + '">'
+        return '<div class="row' + (t.status === "Aberto" ? " aberto" : "") + '" tabindex="0" role="button" data-a="open" data-v="' + t.id + '">'
             + '<span class="num">' + pad(t.num) + '</span>'
             + '<div class="grow">'
             + '<div class="t">' + esc(t.title) + '</div>'
@@ -681,7 +681,7 @@ function portalViewBase() {
         + '<div><label>Categoria</label><select id="gc">' + opts(CAT) + '</select></div><div><label>Prioridade</label><select id="gpr">' + opts(PR, "Média") + '</select></div></div>'
         + '<div style="margin-bottom:10px"><label>Título *</label><input id="gt" style="width:100%;box-sizing:border-box" placeholder="Resuma o problema"></div>'
         + '<div style="margin-bottom:10px"><label>Descrição do problema</label><textarea id="gdesc"></textarea>' + attachBox() + '</div><button class="b" data-a="sendt">Abrir chamado</button></div>'
-        + '<div class="card"><h2>Meus chamados (' + mine.length + ')</h2>' + (mine.length ? mine.map(function (t) { return '<div class="row" tabindex="0" role="button" data-a="open" data-v="' + t.id + '"><span class="num">' + pad(t.num) + '</span><div class="grow"><div class="t">' + esc(t.title) + '</div><small>' + dt(t.created) + '</small></div>' + pill(t.status) + '</div>'; }).join("") : '<div class="empty">Você ainda não abriu chamados.</div>') + '</div>';
+        + '<div class="card"><h2>Meus chamados (' + mine.length + ')</h2>' + (mine.length ? mine.map(function (t) { return '<div class="row' + (t.status === "Aberto" ? " aberto" : "") + '" tabindex="0" role="button" data-a="open" data-v="' + t.id + '"><span class="num">' + pad(t.num) + '</span><div class="grow"><div class="t">' + esc(t.title) + '</div><small>' + dt(t.created) + '</small></div>' + pill(t.status) + '</div>'; }).join("") : '<div class="empty">Você ainda não abriu chamados.</div>') + '</div>';
 }
 
 /* ----- avisos em tempo real e atualização automática ----- */
