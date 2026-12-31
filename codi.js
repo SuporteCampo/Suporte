@@ -741,8 +741,18 @@ function inPeriod(t) {
 function depOf(t) { var u = user(t.userId); return (u && u.dep) || t.sDep || "(sem departamento)"; }
 function whoOf(t) { var u = user(t.userId); return u ? u.nome : (t.sNome || "(sem nome)"); }
 function countBy(list, fn) {
-    var o = {}; list.forEach(function (t) { var k = fn(t) || "(vazio)"; o[k] = (o[k] || 0) + 1; });
-    return Object.keys(o).map(function (k) { return [k, o[k]]; }).sort(function (a, b) { return b[1] - a[1]; });
+    // junta nomes iguais sem diferenciar maiúsculas, acentos ou espaços; mostra a grafia mais usada
+    var o = Object.create(null);
+    list.forEach(function (t) {
+        var nome = String(fn(t) || "").trim().replace(/\s+/g, " ") || "(vazio)";
+        var g = o[normBusca(nome)] || (o[normBusca(nome)] = { total: 0, grafias: Object.create(null) });
+        g.total++; g.grafias[nome] = (g.grafias[nome] || 0) + 1;
+    });
+    return Object.keys(o).map(function (k) {
+        var gr = o[k].grafias;
+        var rotulo = Object.keys(gr).sort(function (a, b) { return gr[b] - gr[a]; })[0];
+        return [rotulo, o[k].total];
+    }).sort(function (a, b) { return b[1] - a[1]; });
 }
 function barCard(title, rows) {
     var max = rows.reduce(function (m, r) { return Math.max(m, r[1]); }, 1);
